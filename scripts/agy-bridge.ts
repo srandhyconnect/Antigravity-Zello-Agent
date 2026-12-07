@@ -1442,7 +1442,8 @@ type TerminalSessionMode = 'shell' | 'gemini_auth' | 'gemini_cli';
 const ANSI_STRIP_RE =
   // eslint-disable-next-line no-control-regex
   /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\))/g;
-const GOOGLE_AUTH_URL_RE = /https:\/\/(?:accounts\.google\.com|oauth2\.googleapis\.com|goo\.gl)\/[^\s"'<>)\]]+/i;
+const GOOGLE_AUTH_URL_RE =
+  /https:\/\/(?:accounts\.google\.com|oauth2\.googleapis\.com|antigravity\.google\/[^\s"'<>)\]]*auth|goo\.gl)\/[^\s"'<>)\]]+/i;
 const MAX_TERMINAL_OUTPUT_CHARS = 64_000;
 
 function commandExists(bin: string): boolean {
@@ -1507,7 +1508,7 @@ class SandboxTerminalManager {
 
     const tail = this.output.slice(-8192);
     const matches = tail.match(
-      /https:\/\/(?:accounts\.google\.com|oauth2\.googleapis\.com|goo\.gl)\/[^\s"'<>)\]]+/gi
+      /https:\/\/(?:accounts\.google\.com|oauth2\.googleapis\.com|antigravity\.google\/[^\s"'<>)\]]*auth|goo\.gl)\/[^\s"'<>)\]]+/gi
     );
     if (matches && matches.length > 0) {
       this.authUrl = matches[matches.length - 1];
@@ -1550,22 +1551,22 @@ class SandboxTerminalManager {
 
     let targetCmd = '';
     if (mode === 'gemini_auth') {
-      if (hasGemini) {
+      if (hasAgy) {
+        targetCmd = AGY_BIN;
+      } else if (hasGemini) {
         targetCmd = 'gemini';
-      } else if (hasAgy) {
-        targetCmd = `${AGY_BIN} login`;
       } else {
         throw new Error(
-          'Neither "gemini" (@google/gemini-cli) nor "agy" binary was found on PATH in the sandbox.'
+          `Neither "${AGY_BIN}" (Antigravity CLI) nor "gemini" binary was found on PATH in the sandbox.`
         );
       }
     } else if (mode === 'gemini_cli') {
-      if (hasGemini) {
-        targetCmd = 'gemini';
-      } else if (hasAgy) {
+      if (hasAgy) {
         targetCmd = AGY_BIN;
+      } else if (hasGemini) {
+        targetCmd = 'gemini';
       } else {
-        throw new Error('Gemini CLI binary was not found on PATH in the sandbox.');
+        throw new Error(`Antigravity CLI ("${AGY_BIN}") binary was not found on PATH in the sandbox.`);
       }
     } else {
       const cleanCustom = (customCommand || '').trim();
@@ -1595,6 +1596,14 @@ class SandboxTerminalManager {
       LINES: '40',
       NO_BROWSER: 'true',
       BROWSER: browserCaptureScript,
+      // Trigger Antigravity CLI's official Remote SSH OAuth manual URL + auth-code flow in headless Docker
+      ...(mode === 'gemini_auth'
+        ? {
+            SSH_CONNECTION: '127.0.0.1 12345 127.0.0.1 22',
+            SSH_CLIENT: '127.0.0.1 12345 22',
+            SSH_TTY: '/dev/pts/0'
+          }
+        : {}),
       AGY_BRIDGE_URL: AGY_BRIDGE_SELF_URL,
       AGENT_BASE_URL: AGENT_BASE_URL || 'http://127.0.0.1:3000',
       MUSE_ZELLO_URL: AGENT_BASE_URL || 'http://127.0.0.1:3000',

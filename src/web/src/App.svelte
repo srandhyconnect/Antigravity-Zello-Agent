@@ -120,7 +120,7 @@
       label: 'AI Agent & Persona',
       items: [
         { id: 'antigravity', group: 'agent', label: 'Antigravity CLI', subtitle: 'Gemini Live voice and host agent bridge' },
-        { id: 'terminal', group: 'agent', label: 'Gemini Terminal', subtitle: 'Interactive sandbox CLI and Google Auth login' },
+        { id: 'terminal', group: 'agent', label: 'Antigravity Terminal', subtitle: 'Interactive agy CLI sandbox and Google Auth login' },
         { id: 'graph', group: 'agent', label: 'Code Graph', subtitle: 'Scanned codebase nodes and module dependency graph' },
         { id: 'soul', group: 'agent', label: 'Soul & Memory', subtitle: 'AI persona, speaking rules, and long-term memory' },
         { id: 'skills', group: 'agent', label: 'Gemini Skills', subtitle: 'Add and manage SKILL.md runbooks for Gemini CLI' },

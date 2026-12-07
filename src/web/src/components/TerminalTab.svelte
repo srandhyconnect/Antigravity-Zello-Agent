@@ -51,9 +51,9 @@
   const activeModeLabel = $derived.by(() => {
     switch (status?.mode) {
       case 'gemini_auth':
-        return 'Gemini CLI Auth';
+        return 'Antigravity Auth (agy)';
       case 'gemini_cli':
-        return 'Gemini CLI';
+        return 'Antigravity CLI (agy)';
       case 'shell':
         return 'Sandbox Shell';
       default:
@@ -129,9 +129,9 @@
       status = await api.startTerminal(mode);
       if (mode === 'gemini_auth') {
         actionNotice =
-          'Interactive Gemini CLI auth started. Follow the login prompt below and open the Google OAuth URL once it appears.';
+          'Antigravity CLI (agy) interactive auth started in Remote SSH OAuth mode. Select Google OAuth if prompted, open the detected URL, and paste the verification code below.';
       } else if (mode === 'gemini_cli') {
-        actionNotice = 'Gemini CLI interactive session started inside the sandbox.';
+        actionNotice = 'Antigravity CLI (agy) interactive session started inside the sandbox.';
       } else {
         actionNotice = 'Sandbox shell started inside the container workspace.';
       }
@@ -204,7 +204,7 @@
       return;
     }
     authCodeInput = '';
-    await sendRawInput(`${code}\r`, 'Verification code sent to Gemini CLI.');
+    await sendRawInput(`${code}\r`, 'Verification code sent to Antigravity CLI.');
   }
 
   async function handleCopyAuthUrl() {
@@ -240,7 +240,7 @@
     <div class="flex flex-wrap items-start justify-between gap-3">
       <div class="space-y-1 min-w-0">
         <div class="flex flex-wrap items-center gap-2">
-          <h2 class="section-title">Gemini CLI Sandbox Terminal</h2>
+          <h2 class="section-title">Antigravity CLI (agy) Sandbox Terminal</h2>
           {#if isRunning}
             <span class="tag tag-ok mono">Running: {activeModeLabel}</span>
           {:else if isReachable}
@@ -250,7 +250,7 @@
           {/if}
         </div>
         <p class="section-desc">
-          Run interactive Gemini CLI authentication or sandbox shell commands directly inside the isolated container without exposing host root.
+          Run interactive Antigravity CLI (agy) authentication or sandbox shell commands directly inside the isolated container without exposing host root.
         </p>
       </div>
 
@@ -307,7 +307,7 @@
         disabled={!isReachable || busyAction !== null}
       >
         <KeyRound size={16} />
-        <span>{busyAction === 'gemini_auth' ? 'Starting Auth...' : 'Connect Gemini CLI Auth'}</span>
+        <span>{busyAction === 'gemini_auth' ? 'Starting Auth...' : 'Connect Antigravity CLI Auth'}</span>
       </button>
 
       <button
@@ -317,7 +317,7 @@
         disabled={!isReachable || busyAction !== null}
       >
         <Play size={15} />
-        <span>{busyAction === 'gemini_cli' ? 'Launching...' : 'Launch Gemini CLI'}</span>
+        <span>{busyAction === 'gemini_cli' ? 'Launching...' : 'Launch Antigravity CLI (agy)'}</span>
       </button>
 
       <button
@@ -362,12 +362,12 @@
     {:else if status}
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
         <div class="stat-tile">
-          <div class="stat-label">Gemini CLI</div>
-          <div class="stat-val mono">{status.geminiBinAvailable ? 'Installed' : 'Missing'}</div>
+          <div class="stat-label">Antigravity CLI (agy)</div>
+          <div class="stat-val mono">{status.agyBinAvailable ? 'Installed' : 'Missing'}</div>
         </div>
         <div class="stat-tile">
-          <div class="stat-label">Antigravity CLI</div>
-          <div class="stat-val mono">{status.agyBinAvailable ? 'Installed' : 'Not installed'}</div>
+          <div class="stat-label">Fallback Gemini CLI</div>
+          <div class="stat-val mono">{status.geminiBinAvailable ? 'Installed' : 'Not installed'}</div>
         </div>
         <div class="stat-tile">
           <div class="stat-label">Process PID</div>
@@ -391,7 +391,7 @@
             <h3 class="font-semibold text-sm">Google OAuth Login Link Detected</h3>
           </div>
           <p class="text-xs text-secondary">
-            Step 1: Open the Google authorization page in a new tab and sign in. Step 2: If Google shows an authorization code, paste it below to send directly to Gemini CLI.
+            Step 1: Open the Google authorization page in a new tab and sign in. Step 2: Copy the alphanumeric authorization code shown by Google and paste it below to send directly to Antigravity CLI (agy).
           </p>
         </div>
 
@@ -476,7 +476,7 @@
       aria-label="Sandbox terminal output"
     >{status?.output?.trim()
       ? status.output
-      : 'No terminal output yet.\nClick "Connect Gemini CLI Auth" to log into Google inside the sandbox, or open a Sandbox Shell.'}</pre>
+      : 'No terminal output yet.\nClick "Connect Antigravity CLI Auth" to log in with Google inside the sandbox, or open a Sandbox Shell.'}</pre>
 
     <form class="flex flex-col sm:flex-row gap-2" onsubmit={handleCommandSubmit}>
       <label for="sandbox-stdin-input" class="sr-only">Terminal command or interactive input</label>
@@ -560,7 +560,7 @@
     </form>
 
     <p class="text-xs text-secondary">
-      Credentials created by Gemini CLI login are stored inside the persistent sandbox volume (<span class="mono">/home/agent/.gemini</span>) and survive container restarts on Dokploy.
+      Credentials created by Antigravity CLI (agy) login are stored inside the persistent sandbox volume (<span class="mono">/home/agent/.gemini</span>) and survive container restarts on Dokploy.
     </p>
   </div>
 </section>
