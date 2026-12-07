@@ -5,6 +5,7 @@
     Eye,
     EyeOff,
     KeyRound,
+    Plug,
     Radio,
     RotateCcw,
     Save,
@@ -65,6 +66,7 @@
 
   let saving = $state(false);
   let resetting = $state(false);
+  let autoConnecting = $state(false);
   let feedback = $state<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   let testPrompt = $state('Halo, tes koneksi Antigravity CLI lewat Antigravity-Zello-Agent.');
@@ -210,6 +212,33 @@
     }
   }
 
+  async function handleAutoConnect() {
+    autoConnecting = true;
+    feedback = null;
+    try {
+      const res = await api.autoConnectSandbox();
+      onSaved(res.config);
+      replaceSecret = false;
+      bridgeSecret = '';
+      feedback = res.terminalStatus.bridgeReachable
+        ? {
+            kind: 'ok',
+            text: `Auto-connected to sandbox bridge (${res.config.antigravity.endpoint}).`
+          }
+        : {
+            kind: 'err',
+            text: `Synced sandbox config (${res.config.antigravity.endpoint}), but bridge is still offline: ${res.terminalStatus.bridgeError || 'connection refused'}`
+          };
+    } catch (err) {
+      feedback = {
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Auto-connect failed.'
+      };
+    } finally {
+      autoConnecting = false;
+    }
+  }
+
   async function handleTest(event: SubmitEvent) {
     event.preventDefault();
     testing = true;
@@ -241,9 +270,20 @@
           Route Zello voice directly to your host Antigravity CLI agent and speak replies back over Zello.
         </p>
       </div>
-      <span class={`badge badge-sm ${enabled ? 'badge-success' : 'badge-ghost'}`}>
-        {enabled ? 'Active Agent Mode' : 'Standby'}
-      </span>
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          class="btn btn-outline btn-sm min-h-11 gap-1.5"
+          onclick={handleAutoConnect}
+          disabled={autoConnecting || saving}
+        >
+          <Plug size={14} />
+          <span>{autoConnecting ? 'Pairing...' : 'Auto-Connect Sandbox'}</span>
+        </button>
+        <span class={`badge badge-sm ${enabled ? 'badge-success' : 'badge-ghost'}`}>
+          {enabled ? 'Active Agent Mode' : 'Standby'}
+        </span>
+      </div>
     </div>
 
     {#if status?.lastError}

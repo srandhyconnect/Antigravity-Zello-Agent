@@ -41,6 +41,12 @@ async function main() {
     orchestrator
   });
 
+  if (settings.autoSyncSandboxBridgeFromEnv()) {
+    console.log(
+      `[antigravity-zello-agent] Auto-paired sandbox bridge at ${settings.getAntigravity().endpoint}`
+    );
+  }
+
   orchestrator.start();
 
   await server.listen({ port: env.port, host: env.host });

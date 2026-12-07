@@ -107,6 +107,14 @@ export const api = {
       method: 'POST',
       body: '{}'
     }),
+  autoConnectSandbox: () =>
+    requestJson<{ config: MaskedAppConfig; terminalStatus: TerminalStatusSnapshot }>(
+      '/api/antigravity/auto-connect',
+      {
+        method: 'POST',
+        body: '{}'
+      }
+    ),
   listMcpServers: () => requestJson<McpServerListResponse>('/api/antigravity/mcp'),
   addMcpServer: (payload: McpServerCreateInput) =>
     requestJson<McpServerListResponse>('/api/antigravity/mcp', {

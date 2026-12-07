@@ -7,20 +7,26 @@
     ExternalLink,
     KeyRound,
     Play,
+    Plug,
     RefreshCw,
     Send,
     Square,
     Terminal,
     Trash2
   } from '@lucide/svelte';
-  import type { TerminalSessionMode, TerminalStatusSnapshot } from '../../../shared/types.js';
+  import type {
+    MaskedAppConfig,
+    TerminalSessionMode,
+    TerminalStatusSnapshot
+  } from '../../../shared/types.js';
   import { api } from '../lib/api.js';
 
   interface Props {
     antigravityEnabled: boolean;
+    onConfigUpdated?: (next: MaskedAppConfig) => void;
   }
 
-  let { antigravityEnabled }: Props = $props();
+  let { antigravityEnabled, onConfigUpdated }: Props = $props();
 
   let status = $state<TerminalStatusSnapshot | null>(null);
   let loading = $state(true);
@@ -88,6 +94,28 @@
     } finally {
       loading = false;
       refreshing = false;
+    }
+  }
+
+  async function handleAutoConnect() {
+    busyAction = 'auto_connect';
+    actionError = null;
+    actionNotice = null;
+    try {
+      const res = await api.autoConnectSandbox();
+      onConfigUpdated?.(res.config);
+      status = res.terminalStatus;
+      if (res.terminalStatus.bridgeReachable) {
+        actionNotice = `Connected automatically to sandbox bridge (${res.config.antigravity.endpoint}).`;
+      } else {
+        actionError =
+          res.terminalStatus.bridgeError ||
+          'Sandbox container did not respond yet. Ensure agy-sandbox is running in Docker Compose.';
+      }
+    } catch (err) {
+      actionError = err instanceof Error ? err.message : 'Auto-connect failed.';
+    } finally {
+      busyAction = null;
     }
   }
 
@@ -235,14 +263,24 @@
       </button>
     </div>
 
-    {#if !antigravityEnabled}
-      <div class="banner banner-warn">
-        Antigravity CLI Bridge is disabled. Enable it in the <strong>Antigravity CLI</strong> tab and point the Host Bridge URL to
-        <span class="mono">http://agy-sandbox:8787/v1/chat</span> (Dokploy sidecar) or <span class="mono">http://127.0.0.1:8787/v1/chat</span> (local dev).
-      </div>
-    {:else if status && !status.bridgeReachable}
-      <div class="banner banner-warn">
-        Sandbox bridge is unreachable ({status.bridgeError || 'connection refused'}). Start <span class="mono">bun run agy:bridge</span> locally or deploy the <span class="mono">agy-sandbox</span> service in Docker Compose.
+    {#if !antigravityEnabled || (status && !status.bridgeReachable)}
+      <div class="banner banner-warn flex flex-wrap items-center justify-between gap-3">
+        <div class="min-w-0 flex-1">
+          {#if !antigravityEnabled}
+            Antigravity Sandbox Bridge is currently standby. Click <strong>Auto-Connect Sandbox</strong> to pair automatically with the internal container.
+          {:else}
+            Sandbox bridge needs re-pairing ({status?.bridgeError || 'unreachable'}). Click <strong>Auto-Connect Sandbox</strong> to sync endpoint and token automatically.
+          {/if}
+        </div>
+        <button
+          type="button"
+          class="btn btn-primary btn-sm min-h-11 gap-1.5 shrink-0"
+          onclick={handleAutoConnect}
+          disabled={busyAction !== null}
+        >
+          <Plug size={15} />
+          <span>{busyAction === 'auto_connect' ? 'Connecting...' : 'Auto-Connect Sandbox'}</span>
+        </button>
       </div>
     {/if}
 

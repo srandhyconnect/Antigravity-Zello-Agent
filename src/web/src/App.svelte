@@ -746,7 +746,10 @@
                   onSaved={(next) => (config = next)}
                 />
               {:else if activeTab === 'terminal'}
-                <TerminalTab antigravityEnabled={Boolean(config.antigravity.enabled)} />
+                <TerminalTab
+                  antigravityEnabled={Boolean(config.antigravity.enabled)}
+                  onConfigUpdated={(next) => (config = next)}
+                />
               {:else if activeTab === 'subagents'}
                 <SubagentsTab antigravityEnabled={Boolean(config.antigravity.enabled)} />
               {:else if activeTab === 'skills'}

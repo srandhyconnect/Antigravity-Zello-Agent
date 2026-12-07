@@ -637,6 +637,49 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     return settings.getAllMasked();
   });
 
+  app.post('/api/antigravity/auto-connect', { preHandler: requireAuth }, async () => {
+    const envDefaults = settings.getEnvAntigravityDefaults();
+    const current = settings.getAntigravity();
+    const candidates = Array.from(
+      new Set(
+        [
+          envDefaults.endpoint,
+          'http://agy-sandbox:8787/v1/chat',
+          'http://127.0.0.1:8787/v1/chat'
+        ].filter(Boolean)
+      )
+    );
+
+    let chosenEndpoint = envDefaults.endpoint || 'http://agy-sandbox:8787/v1/chat';
+    for (const candidate of candidates) {
+      try {
+        const healthUrl = new URL(candidate);
+        healthUrl.pathname = '/health';
+        healthUrl.search = '';
+        const res = await fetch(healthUrl.toString(), { signal: AbortSignal.timeout(1500) });
+        if (res.ok) {
+          chosenEndpoint = candidate;
+          break;
+        }
+      } catch {
+        // Try next candidate
+      }
+    }
+
+    const chosenSecret = envDefaults.bridgeSecret || current.bridgeSecret;
+    settings.saveAntigravity({
+      enabled: true,
+      endpoint: chosenEndpoint,
+      ...(chosenSecret ? { bridgeSecret: chosenSecret } : {})
+    });
+    orchestrator.reloadAntigravity();
+    const terminalStatus = await orchestrator.getAntigravityTerminalStatus();
+    return {
+      config: settings.getAllMasked(),
+      terminalStatus
+    };
+  });
+
   app.get('/api/antigravity/monitor', { preHandler: requireAuth }, async () => {
     return orchestrator.getAntigravityMonitorSnapshot();
   });

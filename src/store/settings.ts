@@ -121,6 +121,11 @@ export class SettingsStore {
     private readonly appSecret: string
   ) {}
 
+  private hasSection(key: string): boolean {
+    const row = this.db.prepare('SELECT 1 FROM settings WHERE key = ?').get(key);
+    return Boolean(row);
+  }
+
   private readSection<T extends object>(key: string, fallback: T): T {
     const row = this.db
       .prepare('SELECT value_json FROM settings WHERE key = ?')
@@ -193,13 +198,76 @@ export class SettingsStore {
     return next;
   }
 
+  getEnvAntigravityDefaults(): { endpoint: string; bridgeSecret: string } {
+    return {
+      endpoint: (process.env.AGY_BRIDGE_URL || '').trim(),
+      bridgeSecret: (process.env.AGY_BRIDGE_SECRET || '').trim()
+    };
+  }
+
   getAntigravity(): AntigravityConfig {
+    const envDefaults = this.getEnvAntigravityDefaults();
+    const persisted = this.hasSection('antigravity');
     const raw = this.readSection('antigravity', DEFAULT_CONFIG.antigravity);
+    const decryptedSecret = this.safeDecrypt(raw.bridgeSecret);
+    const decryptedGeminiKey = this.safeDecrypt(raw.geminiLiveApiKey);
+
+    if (!persisted && envDefaults.endpoint) {
+      return {
+        ...raw,
+        enabled: true,
+        endpoint: envDefaults.endpoint,
+        bridgeSecret: envDefaults.bridgeSecret || decryptedSecret,
+        geminiLiveApiKey: decryptedGeminiKey
+      };
+    }
+
+    const endpointIsDefaultOrEmpty =
+      !raw.endpoint.trim() || raw.endpoint.trim() === DEFAULT_CONFIG.antigravity.endpoint;
+    const effectiveEndpoint =
+      endpointIsDefaultOrEmpty && envDefaults.endpoint ? envDefaults.endpoint : raw.endpoint;
+    const effectiveSecret = decryptedSecret || envDefaults.bridgeSecret;
+
     return {
       ...raw,
-      bridgeSecret: this.safeDecrypt(raw.bridgeSecret),
-      geminiLiveApiKey: this.safeDecrypt(raw.geminiLiveApiKey)
+      endpoint: effectiveEndpoint,
+      bridgeSecret: effectiveSecret,
+      geminiLiveApiKey: decryptedGeminiKey
     };
+  }
+
+  /**
+   * Auto-pairs with the Docker Compose internal sandbox when AGY_BRIDGE_URL + AGY_BRIDGE_SECRET
+   * are provided in environment variables, without overwriting custom external host bridge URLs.
+   */
+  autoSyncSandboxBridgeFromEnv(): boolean {
+    const envDefaults = this.getEnvAntigravityDefaults();
+    if (!envDefaults.endpoint || !envDefaults.bridgeSecret) return false;
+
+    const persisted = this.hasSection('antigravity');
+    const current = this.getAntigravity();
+    const curEndpoint = current.endpoint.trim().replace(/\/+$/, '');
+    const envEndpoint = envDefaults.endpoint.replace(/\/+$/, '');
+    const isManagedSandboxEndpoint =
+      !curEndpoint ||
+      curEndpoint === DEFAULT_CONFIG.antigravity.endpoint ||
+      curEndpoint === envEndpoint;
+
+    if (!isManagedSandboxEndpoint) return false;
+
+    const needsSync =
+      !persisted ||
+      curEndpoint !== envEndpoint ||
+      current.bridgeSecret.trim() !== envDefaults.bridgeSecret;
+
+    if (!needsSync) return false;
+
+    this.saveAntigravity({
+      enabled: persisted ? current.enabled || current.bridgeSecret.trim() !== envDefaults.bridgeSecret : true,
+      endpoint: envDefaults.endpoint,
+      bridgeSecret: envDefaults.bridgeSecret
+    });
+    return true;
   }
 
   saveAntigravity(patch: Partial<AntigravityConfig>): AntigravityConfig {

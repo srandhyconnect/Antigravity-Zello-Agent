@@ -15,6 +15,8 @@ services:
       APP_SECRET: ${APP_SECRET:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
       WASA_DEBUG: ${WASA_DEBUG:-false}
+      AGY_BRIDGE_URL: ${AGY_BRIDGE_URL:-http://agy-sandbox:8787/v1/chat}
+      AGY_BRIDGE_SECRET: ${AGY_BRIDGE_SECRET:-agy-internal-sandbox-bridge-auto-key}
     expose:
       - "3000"
     volumes:
@@ -38,7 +40,7 @@ services:
       NODE_OPTIONS: "--max-old-space-size=384"
       AGY_BRIDGE_HOST: 0.0.0.0
       AGY_BRIDGE_PORT: 8787
-      AGY_BRIDGE_SECRET: ${AGY_BRIDGE_SECRET:-change-this-bridge-secret-min-16-chars}
+      AGY_BRIDGE_SECRET: ${AGY_BRIDGE_SECRET:-agy-internal-sandbox-bridge-auto-key}
       AGY_BIN: ${AGY_BIN:-gemini}
       AGY_WORKSPACE: /workspace
       AGY_PREWARM: ${AGY_PREWARM:-false}

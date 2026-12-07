@@ -349,6 +349,47 @@ describe('Terminal and Code Graph API integration', () => {
       });
       expect(scanRes.statusCode).toBe(200);
       expect((scanRes.json() as CodeGraphSnapshot).source).toBe('builtin_scanner');
+
+      // Verify zero-config auto-sync and POST /api/antigravity/auto-connect heal mismatched tokens
+      const prevUrl = process.env.AGY_BRIDGE_URL;
+      const prevSecret = process.env.AGY_BRIDGE_SECRET;
+      try {
+        process.env.AGY_BRIDGE_URL = `http://127.0.0.1:${bridgePort}/v1/chat`;
+        process.env.AGY_BRIDGE_SECRET = 'terminal-bridge-secret-123456';
+
+        // Simulate stale/wrong saved token
+        settings.saveAntigravity({
+          enabled: false,
+          endpoint: `http://127.0.0.1:${bridgePort}/v1/chat`,
+          bridgeSecret: 'wrong-stale-token'
+        });
+
+        expect(settings.autoSyncSandboxBridgeFromEnv()).toBe(true);
+        const healed = settings.getAntigravity();
+        expect(healed.enabled).toBe(true);
+        expect(healed.bridgeSecret).toBe('terminal-bridge-secret-123456');
+
+        // Also verify /api/antigravity/auto-connect works end-to-end
+        settings.saveAntigravity({ enabled: false, bridgeSecret: 'wrong-again' });
+        const autoRes = await app.inject({
+          method: 'POST',
+          url: '/api/antigravity/auto-connect',
+          headers: { cookie },
+          payload: {}
+        });
+        expect(autoRes.statusCode).toBe(200);
+        const autoJson = autoRes.json() as {
+          config: { antigravity: { enabled: boolean; endpoint: string } };
+          terminalStatus: TerminalStatusSnapshot;
+        };
+        expect(autoJson.config.antigravity.enabled).toBe(true);
+        expect(autoJson.terminalStatus.bridgeReachable).toBe(true);
+      } finally {
+        if (prevUrl === undefined) delete process.env.AGY_BRIDGE_URL;
+        else process.env.AGY_BRIDGE_URL = prevUrl;
+        if (prevSecret === undefined) delete process.env.AGY_BRIDGE_SECRET;
+        else process.env.AGY_BRIDGE_SECRET = prevSecret;
+      }
     } finally {
       await app.close();
       await new Promise<void>((resolve) => mockBridge.close(() => resolve()));
