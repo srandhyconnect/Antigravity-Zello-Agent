@@ -200,6 +200,85 @@ function buildToolDeclarations(opts: {
           }
         }
       }
+    },
+    {
+      name: 'create_schedule',
+      description:
+        'Create a smart one-shot reminder or recurring cronjob. Accepts natural language Indonesian/English in smartText (e.g. "15 menit lagi cek backup", "besok jam 08:00 meeting", "setiap hari jam 07:30 cek server Dokploy") or explicit cronExpr/runAt.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          smartText: {
+            type: 'STRING',
+            description: 'Natural language reminder or recurring schedule phrase in Indonesian or English.'
+          },
+          name: {
+            type: 'STRING',
+            description: 'Optional short title for the reminder or cronjob.'
+          },
+          cronExpr: {
+            type: 'STRING',
+            description: 'Optional explicit 5-field cron expression (e.g. "0 8 * * 1-5").'
+          },
+          actionType: {
+            type: 'STRING',
+            description: 'Optional action: "announce" (voice/chat reminder) or "subagent_task" (automated AI task).'
+          },
+          payloadText: {
+            type: 'STRING',
+            description: 'Optional explicit reminder message or AI subagent task prompt.'
+          },
+          timezone: {
+            type: 'STRING',
+            description: 'Optional IANA timezone (e.g. "Asia/Makassar" or "Asia/Jakarta").'
+          }
+        }
+      }
+    },
+    {
+      name: 'list_schedules',
+      description: 'List active and paused reminders and recurring cronjobs with their next scheduled run time.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          kind: {
+            type: 'STRING',
+            description: 'Optional filter: "all", "reminder", or "cron".'
+          }
+        }
+      }
+    },
+    {
+      name: 'snooze_schedule',
+      description: 'Snooze an existing reminder or schedule by a number of minutes (default 10).',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          id: {
+            type: 'INTEGER',
+            description: 'Numeric ID of the schedule to snooze.'
+          },
+          minutes: {
+            type: 'INTEGER',
+            description: 'Minutes to snooze (1-1440, default 10).'
+          }
+        },
+        required: ['id']
+      }
+    },
+    {
+      name: 'delete_schedule',
+      description: 'Delete a reminder or cronjob by its numeric ID.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          id: {
+            type: 'INTEGER',
+            description: 'Numeric ID of the schedule to delete.'
+          }
+        },
+        required: ['id']
+      }
     }
   ];
 

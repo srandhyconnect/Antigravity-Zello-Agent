@@ -56,6 +56,7 @@ const SUBAGENT_SCRIPT_PATH = path.join(BRIDGE_SCRIPTS_DIR, 'agy-subagent.ts');
 const COORDINATOR_GUARD_SCRIPT_PATH = path.join(BRIDGE_SCRIPTS_DIR, 'agy-coordinator-guard.ts');
 const VAULT_SCRIPT_PATH = path.join(BRIDGE_SCRIPTS_DIR, 'agy-vault.ts');
 const WHATSAPP_SCRIPT_PATH = path.join(BRIDGE_SCRIPTS_DIR, 'agy-whatsapp.ts');
+const SCHEDULE_SCRIPT_PATH = path.join(BRIDGE_SCRIPTS_DIR, 'agy-schedule.ts');
 const AGY_HOOKS_CONFIG_PATH =
   (process.env.AGY_HOOKS_CONFIG_PATH || '').trim() ||
   path.join(os.homedir(), '.gemini', 'config', 'hooks.json');
@@ -551,7 +552,7 @@ class PersistentAgySession {
         ].join('\n')
       );
       promptSections.push(
-        `[Vault Broker Rule (Delegate Only)]\nNever ask for, print, or execute credential commands yourself. Whenever a task needs SSH, API keys, or vault credentials, include in the subagent dispatch brief that the subagent should discover aliases with \`bun run ${VAULT_SCRIPT_PATH} list\` and execute via \`bun run ${VAULT_SCRIPT_PATH} ssh|http|exec <alias> ...\`.`
+        `[Vault & Scheduler Rules (Delegate Only)]\nNever ask for, print, or execute credential or schedule commands yourself. Whenever a task needs SSH/API credentials, tell the subagent to use \`bun run ${VAULT_SCRIPT_PATH} list\` and \`ssh|http|exec <alias>\`. Whenever the user asks to create, list, snooze, or delete a reminder or recurring cronjob, dispatch a subagent instructing it to use \`bun run ${SCHEDULE_SCRIPT_PATH} add --smart "<phrase>"\` (or \`list\` / \`snooze\` / \`delete\`).`
       );
       this.injectedPromptKey = promptKey;
     }
@@ -955,7 +956,7 @@ function startBackgroundJob(params: {
     promptSections.push(`[Voice Bridge Instructions]\n${effectiveVoicePrompt}`);
   }
   promptSections.push(
-    `[Vault Broker & File Delivery Rules]\nNever ask for or print raw passwords. If a task needs credentials, discover aliases with \`bun run ${VAULT_SCRIPT_PATH} list\` and execute via \`bun run ${VAULT_SCRIPT_PATH} ssh|http|exec <alias> ...\`. To send a local file back to the user on WhatsApp, run \`bun run ${WHATSAPP_SCRIPT_PATH} send-file "<path>" --caption "<optional caption>"\`.`
+    `[Vault, Scheduler & File Delivery Rules]\nNever ask for or print raw passwords. For credentials, use \`bun run ${VAULT_SCRIPT_PATH} list\` and \`ssh|http|exec <alias> ...\`. For reminders or recurring cronjobs, use \`bun run ${SCHEDULE_SCRIPT_PATH} add --smart "<phrase>"\`, \`list\`, \`snooze <id> [min]\`, or \`delete <id>\`. To send a local file back to the user on WhatsApp, run \`bun run ${WHATSAPP_SCRIPT_PATH} send-file "<path>" --caption "<optional caption>"\`.`
   );
   promptSections.push(
     `[Background ${jobSource === 'subagent' ? 'Subagent' : 'Sandbox'} Task from ${params.sender || 'operator'}]\n${params.task.trim()}\n\nExecute this task thoroughly on your own. Finish with a clear, natural, spoken-friendly 2-3 sentence summary (plain TTS text, no markdown or bullet lists) so it sounds great when announced automatically over Zello radio.`

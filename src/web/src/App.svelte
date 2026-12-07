@@ -6,6 +6,7 @@
     BookMarked,
     BookUser,
     Bot,
+    CalendarClock,
     ChevronDown,
     ChevronRight,
     Clock,
@@ -47,6 +48,7 @@
   import FileManagerTab from './components/FileManagerTab.svelte';
   import LoginView from './components/LoginView.svelte';
   import McpTab from './components/McpTab.svelte';
+  import SchedulesTab from './components/SchedulesTab.svelte';
   import SkillsTab from './components/SkillsTab.svelte';
   import SoulMemoryTab from './components/SoulMemoryTab.svelte';
   import StatusStrip from './components/StatusStrip.svelte';
@@ -77,6 +79,7 @@
     | 'terminal'
     | 'graph'
     | 'subagents'
+    | 'schedules'
     | 'skills'
     | 'mcp'
     | 'soul'
@@ -132,6 +135,7 @@
         { id: 'soul', group: 'agent', label: 'Soul & Memory', subtitle: 'AI persona, speaking rules, and long-term memory' },
         { id: 'skills', group: 'agent', label: 'Gemini Skills', subtitle: 'Add and manage SKILL.md runbooks for Gemini CLI' },
         { id: 'subagents', group: 'agent', label: 'Subagents & Jobs', subtitle: 'Live background workers and execution logs' },
+        { id: 'schedules', group: 'agent', label: 'Cron & Reminders', subtitle: 'Smart reminders, cronjobs, and automated AI tasks' },
         { id: 'mcp', group: 'agent', label: 'MCP Servers', subtitle: 'Register and manage Antigravity tool servers' }
       ]
     },
@@ -418,6 +422,8 @@
     <GitFork {size} />
   {:else if id === 'subagents'}
     <Layers {size} />
+  {:else if id === 'schedules'}
+    <CalendarClock {size} />
   {:else if id === 'skills'}
     <BookMarked {size} />
   {:else if id === 'mcp'}
@@ -766,6 +772,8 @@
                 />
               {:else if activeTab === 'subagents'}
                 <SubagentsTab antigravityEnabled={Boolean(config.antigravity.enabled)} />
+              {:else if activeTab === 'schedules'}
+                <SchedulesTab antigravityEnabled={Boolean(config.antigravity.enabled)} />
               {:else if activeTab === 'skills'}
                 <SkillsTab antigravityEnabled={Boolean(config.antigravity.enabled)} />
               {:else if activeTab === 'mcp'}

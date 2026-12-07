@@ -16,6 +16,12 @@ import type {
   McpServerCreateInput,
   McpServerListResponse,
   MemoryCategory,
+  ScheduleCreateInput,
+  ScheduleListResponse,
+  ScheduleRunStatus,
+  ScheduleUpdateInput,
+  ScheduledJobEntry,
+  SmartScheduleParseResult,
   TelegramRecentChat,
   TerminalSessionMode,
   TerminalStatusSnapshot,
@@ -499,7 +505,41 @@ export const api = {
     }>('/api/files/send-telegram', {
       method: 'POST',
       body: JSON.stringify({ path: targetPath, ...(caption ? { caption } : {}) })
-    })
+    }),
+  listSchedules: (kind: 'all' | 'reminder' | 'cron' = 'all') =>
+    requestJson<ScheduleListResponse>(
+      `/api/schedules?kind=${encodeURIComponent(kind)}&limit=50`
+    ),
+  parseSmartSchedule: (text: string, timezone?: string) =>
+    requestJson<{ parsed: SmartScheduleParseResult }>('/api/schedules/parse', {
+      method: 'POST',
+      body: JSON.stringify({ text, ...(timezone ? { timezone } : {}) })
+    }),
+  createSchedule: (payload: ScheduleCreateInput) =>
+    requestJson<{ schedule: ScheduledJobEntry }>('/api/schedules', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+  updateSchedule: (id: number, payload: ScheduleUpdateInput) =>
+    requestJson<{ schedule: ScheduledJobEntry }>(`/api/schedules/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    }),
+  runScheduleNow: (id: number) =>
+    requestJson<{
+      ok: boolean;
+      schedule: ScheduledJobEntry;
+      status: ScheduleRunStatus;
+      summary: string;
+      errorMessage?: string | null;
+    }>(`/api/schedules/${id}/run`, { method: 'POST', body: '{}' }),
+  snoozeSchedule: (id: number, minutes: number) =>
+    requestJson<{ schedule: ScheduledJobEntry }>(`/api/schedules/${id}/snooze`, {
+      method: 'POST',
+      body: JSON.stringify({ minutes })
+    }),
+  deleteSchedule: (id: number) =>
+    requestJson<{ ok: boolean }>(`/api/schedules/${id}`, { method: 'DELETE' })
 };
 
 export function subscribeEvents(handlers: {

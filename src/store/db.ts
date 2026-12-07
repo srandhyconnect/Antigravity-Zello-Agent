@@ -162,6 +162,55 @@ export async function initDatabase(dataDir: string, dbFileName = 'antigravity-ze
 
     CREATE INDEX IF NOT EXISTS idx_voice_profiles_role_heard
       ON voice_profiles (role, last_heard_at DESC);
+
+    CREATE TABLE IF NOT EXISTS scheduled_jobs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'reminder',
+      schedule_type TEXT NOT NULL DEFAULT 'once',
+      cron_expr TEXT,
+      interval_sec INTEGER,
+      run_at INTEGER,
+      timezone TEXT NOT NULL DEFAULT 'Asia/Makassar',
+      action_type TEXT NOT NULL DEFAULT 'announce',
+      payload_text TEXT NOT NULL,
+      webhook_url TEXT,
+      isolated INTEGER NOT NULL DEFAULT 0,
+      channels_json TEXT NOT NULL DEFAULT '{"zello":true,"whatsapp":true,"telegram":true}',
+      quiet_start TEXT,
+      quiet_end TEXT,
+      quiet_mode TEXT NOT NULL DEFAULT 'mute_zello',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      max_runs INTEGER,
+      run_count INTEGER NOT NULL DEFAULT 0,
+      next_run_at INTEGER,
+      last_run_at INTEGER,
+      last_status TEXT,
+      last_result TEXT,
+      last_error TEXT,
+      source TEXT NOT NULL DEFAULT 'user',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_scheduled_jobs_due
+      ON scheduled_jobs (enabled, next_run_at ASC);
+
+    CREATE TABLE IF NOT EXISTS schedule_runs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      schedule_id INTEGER NOT NULL,
+      schedule_name TEXT NOT NULL,
+      triggered_by TEXT NOT NULL DEFAULT 'scheduler',
+      status TEXT NOT NULL,
+      summary TEXT NOT NULL DEFAULT '',
+      error_message TEXT,
+      started_at INTEGER NOT NULL,
+      finished_at INTEGER NOT NULL,
+      duration_ms INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_schedule_runs_started
+      ON schedule_runs (started_at DESC);
   `);
 
   try {

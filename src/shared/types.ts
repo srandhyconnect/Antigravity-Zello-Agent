@@ -655,3 +655,128 @@ export interface CodeGraphSnapshot {
   groups: string[];
   error?: string | null;
 }
+
+export type ScheduleKind = 'reminder' | 'cron';
+export type ScheduleMode = 'once' | 'cron' | 'interval';
+export type ScheduleActionType = 'announce' | 'subagent_task' | 'webhook';
+export type ScheduleQuietMode = 'mute_zello' | 'skip' | 'allow';
+export type ScheduleRunStatus = 'ok' | 'skipped' | 'error';
+
+export interface ScheduleDeliveryChannels {
+  zello: boolean;
+  whatsapp: boolean;
+  telegram: boolean;
+}
+
+export interface ScheduledJobEntry {
+  id: number;
+  name: string;
+  kind: ScheduleKind;
+  scheduleType: ScheduleMode;
+  cronExpr: string | null;
+  intervalSec: number | null;
+  runAt: number | null;
+  timezone: string;
+  actionType: ScheduleActionType;
+  payloadText: string;
+  webhookUrl: string | null;
+  isolated: boolean;
+  channels: ScheduleDeliveryChannels;
+  quietStart: string | null;
+  quietEnd: string | null;
+  quietMode: ScheduleQuietMode;
+  enabled: boolean;
+  maxRuns: number | null;
+  runCount: number;
+  nextRunAt: number | null;
+  lastRunAt: number | null;
+  lastStatus: ScheduleRunStatus | null;
+  lastResult: string | null;
+  lastError: string | null;
+  source: 'user' | 'agent';
+  createdAt: number;
+  updatedAt: number;
+  humanSchedule?: string;
+  upcomingRuns?: number[];
+}
+
+export interface ScheduleRunEntry {
+  id: number;
+  scheduleId: number;
+  scheduleName: string;
+  triggeredBy: 'scheduler' | 'manual' | 'snooze';
+  status: ScheduleRunStatus;
+  summary: string;
+  errorMessage: string | null;
+  startedAt: number;
+  finishedAt: number;
+  durationMs: number;
+}
+
+export interface ScheduleCreateInput {
+  name?: string;
+  kind?: ScheduleKind;
+  scheduleType?: ScheduleMode;
+  cronExpr?: string | null;
+  intervalSec?: number | null;
+  runAt?: number | null;
+  timezone?: string;
+  actionType?: ScheduleActionType;
+  payloadText?: string;
+  webhookUrl?: string | null;
+  isolated?: boolean;
+  channels?: Partial<ScheduleDeliveryChannels>;
+  quietStart?: string | null;
+  quietEnd?: string | null;
+  quietMode?: ScheduleQuietMode;
+  enabled?: boolean;
+  maxRuns?: number | null;
+  source?: 'user' | 'agent';
+  /** Optional natural-language expression (e.g. "besok jam 08:00 cek backup" or "tiap 30 menit cek docker"). */
+  smartText?: string;
+}
+
+export interface ScheduleUpdateInput {
+  name?: string;
+  kind?: ScheduleKind;
+  scheduleType?: ScheduleMode;
+  cronExpr?: string | null;
+  intervalSec?: number | null;
+  runAt?: number | null;
+  timezone?: string;
+  actionType?: ScheduleActionType;
+  payloadText?: string;
+  webhookUrl?: string | null;
+  isolated?: boolean;
+  channels?: Partial<ScheduleDeliveryChannels>;
+  quietStart?: string | null;
+  quietEnd?: string | null;
+  quietMode?: ScheduleQuietMode;
+  enabled?: boolean;
+  maxRuns?: number | null;
+}
+
+export interface SmartScheduleParseResult {
+  matched: boolean;
+  confidence: 'high' | 'medium' | 'low';
+  name: string;
+  kind: ScheduleKind;
+  scheduleType: ScheduleMode;
+  cronExpr: string | null;
+  intervalSec: number | null;
+  runAt: number | null;
+  timezone: string;
+  actionType: ScheduleActionType;
+  payloadText: string;
+  channels: ScheduleDeliveryChannels;
+  humanSchedule: string;
+  upcomingRuns: number[];
+  reason?: string;
+}
+
+export interface ScheduleListResponse {
+  schedules: ScheduledJobEntry[];
+  recentRuns: ScheduleRunEntry[];
+  serverTime: number;
+  defaultTimezone: string;
+}

@@ -35,9 +35,11 @@ import type {
 import type { ActivityLogStore } from '../store/logs.js';
 import type { WhatsAppContactStore } from '../store/contacts.js';
 import type { MemoryStore } from '../store/memory.js';
+import type { ScheduleStore } from '../store/schedules.js';
 import type { SettingsStore } from '../store/settings.js';
 import type { CredentialVaultStore } from '../store/vault.js';
 import type { VoiceProfileStore } from '../store/voice-profiles.js';
+import { getDefaultTimezone, parseSmartScheduleInput } from '../scheduler/cron-parser.js';
 import {
   LoginRateLimiter,
   SESSION_COOKIE_NAME,
@@ -445,11 +447,12 @@ export interface ServerDeps {
   vault?: CredentialVaultStore;
   memory?: MemoryStore;
   voiceProfiles?: VoiceProfileStore;
+  schedules?: ScheduleStore;
   orchestrator: BridgeOrchestrator;
 }
 
 export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
-  const { env, settings, logs, contacts, vault, memory, voiceProfiles, orchestrator } = deps;
+  const { env, settings, logs, contacts, vault, memory, voiceProfiles, schedules, orchestrator } = deps;
   const app = Fastify({
     logger: {
       level: env.isProd ? 'info' : 'warn',
@@ -1372,6 +1375,323 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       }
     }
   );
+
+  const scheduleChannelsSchema = z
+    .object({
+      zello: z.boolean().optional(),
+      whatsapp: z.boolean().optional(),
+      telegram: z.boolean().optional()
+    })
+    .optional();
+
+  const scheduleCreateSchema = z.object({
+    smartText: z.string().trim().max(1200).optional(),
+    name: z.string().trim().max(140).optional(),
+    kind: z.enum(['reminder', 'cron']).optional(),
+    scheduleType: z.enum(['once', 'cron', 'interval']).optional(),
+    cronExpr: z.string().trim().max(120).nullable().optional(),
+    intervalSec: z.number().int().min(10).max(30 * 86400).nullable().optional(),
+    runAt: z.number().int().positive().nullable().optional(),
+    timezone: z.string().trim().max(80).optional(),
+    actionType: z.enum(['announce', 'subagent_task', 'webhook']).optional(),
+    payloadText: z.string().max(4000).optional(),
+    webhookUrl: z.string().trim().max(1000).nullable().optional(),
+    isolated: z.boolean().optional(),
+    channels: scheduleChannelsSchema,
+    quietStart: z.string().trim().max(10).nullable().optional(),
+    quietEnd: z.string().trim().max(10).nullable().optional(),
+    quietMode: z.enum(['mute_zello', 'skip', 'allow']).optional(),
+    enabled: z.boolean().optional(),
+    maxRuns: z.number().int().min(1).max(100_000).nullable().optional()
+  });
+
+  const scheduleUpdateSchema = scheduleCreateSchema.omit({ smartText: true });
+
+  // Operator Smart Cronjobs & Reminders API
+  app.get('/api/schedules', { preHandler: requireAuth }, async (request) => {
+    const query = request.query as { kind?: string; limit?: string };
+    const kind =
+      query.kind === 'reminder' || query.kind === 'cron' ? query.kind : 'all';
+    const limit = Math.min(200, Math.max(1, Number(query.limit ?? 50) || 50));
+    return {
+      schedules: schedules ? schedules.list({ kind }) : [],
+      recentRuns: schedules ? schedules.listRuns(limit) : [],
+      serverTime: Date.now(),
+      defaultTimezone: getDefaultTimezone()
+    };
+  });
+
+  app.post('/api/schedules/parse', { preHandler: requireAuth }, async (request, reply) => {
+    const parsed = z
+      .object({
+        text: z.string().trim().min(1, 'Enter a reminder or cron phrase.').max(1200),
+        timezone: z.string().trim().max(80).optional()
+      })
+      .safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({
+        error: parsed.error.issues[0]?.message ?? 'Invalid schedule phrase.'
+      });
+    }
+    try {
+      return {
+        parsed: parseSmartScheduleInput(parsed.data.text, parsed.data.timezone)
+      };
+    } catch (err) {
+      return reply.code(400).send({
+        error: err instanceof Error ? err.message : 'Unable to parse schedule expression.'
+      });
+    }
+  });
+
+  app.post('/api/schedules', { preHandler: requireAuth }, async (request, reply) => {
+    if (!schedules) {
+      return reply.code(503).send({ error: 'Schedule store is unavailable.' });
+    }
+    const parsed = scheduleCreateSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({
+        error: parsed.error.issues[0]?.message ?? 'Invalid schedule payload.'
+      });
+    }
+    try {
+      const created = schedules.create({ ...parsed.data, source: 'user' });
+      orchestrator.recordSystemAudit(
+        'Scheduler',
+        `Created ${created.kind} "${created.name}" (${created.humanSchedule ?? created.scheduleType}).`
+      );
+      return reply.code(201).send({ schedule: created });
+    } catch (err) {
+      return reply.code(400).send({
+        error: err instanceof Error ? err.message : 'Failed to create schedule.'
+      });
+    }
+  });
+
+  app.put('/api/schedules/:id', { preHandler: requireAuth }, async (request, reply) => {
+    if (!schedules) {
+      return reply.code(503).send({ error: 'Schedule store is unavailable.' });
+    }
+    const id = Number((request.params as { id?: string }).id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return reply.code(400).send({ error: 'Invalid schedule ID.' });
+    }
+    const parsed = scheduleUpdateSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({
+        error: parsed.error.issues[0]?.message ?? 'Invalid schedule update payload.'
+      });
+    }
+    try {
+      const updated = schedules.update(id, parsed.data);
+      if (!updated) return reply.code(404).send({ error: 'Schedule not found.' });
+      orchestrator.recordSystemAudit(
+        'Scheduler',
+        `Updated ${updated.kind} "${updated.name}" (${updated.enabled ? 'enabled' : 'paused'}).`
+      );
+      return { schedule: updated };
+    } catch (err) {
+      return reply.code(400).send({
+        error: err instanceof Error ? err.message : 'Failed to update schedule.'
+      });
+    }
+  });
+
+  app.post('/api/schedules/:id/run', { preHandler: requireAuth }, async (request, reply) => {
+    if (!schedules) {
+      return reply.code(503).send({ error: 'Schedule store is unavailable.' });
+    }
+    const id = Number((request.params as { id?: string }).id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return reply.code(400).send({ error: 'Invalid schedule ID.' });
+    }
+    try {
+      const outcome = await orchestrator.triggerScheduleNow(id);
+      return { ok: outcome.status !== 'error', ...outcome };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to trigger schedule.';
+      const code = message.includes('not found') ? 404 : 400;
+      return reply.code(code).send({ error: message });
+    }
+  });
+
+  app.post('/api/schedules/:id/snooze', { preHandler: requireAuth }, async (request, reply) => {
+    if (!schedules) {
+      return reply.code(503).send({ error: 'Schedule store is unavailable.' });
+    }
+    const id = Number((request.params as { id?: string }).id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return reply.code(400).send({ error: 'Invalid schedule ID.' });
+    }
+    const parsed = z
+      .object({ minutes: z.number().int().min(1).max(1440).default(10) })
+      .safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Minutes must be between 1 and 1440.' });
+    }
+    const snoozed = schedules.snooze(id, parsed.data.minutes);
+    if (!snoozed) return reply.code(404).send({ error: 'Schedule not found.' });
+    orchestrator.recordSystemAudit(
+      'Scheduler',
+      `Snoozed "${snoozed.name}" by ${parsed.data.minutes} minute(s).`
+    );
+    return { schedule: snoozed };
+  });
+
+  app.delete('/api/schedules/:id', { preHandler: requireAuth }, async (request, reply) => {
+    if (!schedules) {
+      return reply.code(503).send({ error: 'Schedule store is unavailable.' });
+    }
+    const id = Number((request.params as { id?: string }).id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return reply.code(400).send({ error: 'Invalid schedule ID.' });
+    }
+    const existing = schedules.getById(id);
+    if (!existing) return reply.code(404).send({ error: 'Schedule not found.' });
+    schedules.delete(id);
+    orchestrator.recordSystemAudit('Scheduler', `Deleted ${existing.kind} "${existing.name}".`, 'skipped');
+    return { ok: true };
+  });
+
+  // Authenticated Bridge Broker API for Antigravity Subagents (scripts/agy-schedule.ts)
+  app.get('/api/bridge/schedules', { preHandler: requireBridgeSecret }, async (request) => {
+    const query = request.query as { kind?: string };
+    const kind =
+      query.kind === 'reminder' || query.kind === 'cron' ? query.kind : 'all';
+    return {
+      schedules: schedules ? schedules.list({ kind }) : [],
+      defaultTimezone: getDefaultTimezone()
+    };
+  });
+
+  app.post('/api/bridge/schedules/parse', { preHandler: requireBridgeSecret }, async (request, reply) => {
+    const parsed = z
+      .object({
+        text: z.string().trim().min(1).max(1200),
+        timezone: z.string().trim().max(80).optional()
+      })
+      .safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? 'Invalid phrase.' });
+    }
+    try {
+      return { parsed: parseSmartScheduleInput(parsed.data.text, parsed.data.timezone) };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : 'Parse failed.' });
+    }
+  });
+
+  app.post('/api/bridge/schedules', { preHandler: requireBridgeSecret }, async (request, reply) => {
+    if (!schedules) {
+      return reply.code(503).send({ error: 'Schedule store is unavailable.' });
+    }
+    const parsed = scheduleCreateSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({
+        error: parsed.error.issues[0]?.message ?? 'Invalid schedule payload.'
+      });
+    }
+    try {
+      const created = schedules.create({ ...parsed.data, source: 'agent' });
+      orchestrator.recordSystemAudit(
+        'Scheduler (Agent)',
+        `Agent created ${created.kind} #${created.id} "${created.name}" (${created.humanSchedule ?? created.scheduleType}).`
+      );
+      return reply.code(201).send({ schedule: created });
+    } catch (err) {
+      return reply.code(400).send({
+        error: err instanceof Error ? err.message : 'Failed to create schedule.'
+      });
+    }
+  });
+
+  app.put('/api/bridge/schedules/:id', { preHandler: requireBridgeSecret }, async (request, reply) => {
+    if (!schedules) {
+      return reply.code(503).send({ error: 'Schedule store is unavailable.' });
+    }
+    const id = Number((request.params as { id?: string }).id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return reply.code(400).send({ error: 'Invalid schedule ID.' });
+    }
+    const parsed = scheduleUpdateSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({
+        error: parsed.error.issues[0]?.message ?? 'Invalid schedule update payload.'
+      });
+    }
+    try {
+      const updated = schedules.update(id, parsed.data);
+      if (!updated) return reply.code(404).send({ error: 'Schedule not found.' });
+      orchestrator.recordSystemAudit(
+        'Scheduler (Agent)',
+        `Agent updated ${updated.kind} #${updated.id} "${updated.name}".`
+      );
+      return { schedule: updated };
+    } catch (err) {
+      return reply.code(400).send({
+        error: err instanceof Error ? err.message : 'Failed to update schedule.'
+      });
+    }
+  });
+
+  app.post('/api/bridge/schedules/:id/snooze', { preHandler: requireBridgeSecret }, async (request, reply) => {
+    if (!schedules) {
+      return reply.code(503).send({ error: 'Schedule store is unavailable.' });
+    }
+    const id = Number((request.params as { id?: string }).id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return reply.code(400).send({ error: 'Invalid schedule ID.' });
+    }
+    const parsed = z
+      .object({ minutes: z.number().int().min(1).max(1440).default(10) })
+      .safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Minutes must be between 1 and 1440.' });
+    }
+    const snoozed = schedules.snooze(id, parsed.data.minutes);
+    if (!snoozed) return reply.code(404).send({ error: 'Schedule not found.' });
+    orchestrator.recordSystemAudit(
+      'Scheduler (Agent)',
+      `Agent snoozed #${snoozed.id} "${snoozed.name}" by ${parsed.data.minutes} minute(s).`
+    );
+    return { schedule: snoozed };
+  });
+
+  app.post('/api/bridge/schedules/:id/run', { preHandler: requireBridgeSecret }, async (request, reply) => {
+    if (!schedules) {
+      return reply.code(503).send({ error: 'Schedule store is unavailable.' });
+    }
+    const id = Number((request.params as { id?: string }).id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return reply.code(400).send({ error: 'Invalid schedule ID.' });
+    }
+    try {
+      const outcome = await orchestrator.triggerScheduleNow(id);
+      return { ok: outcome.status !== 'error', ...outcome };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to run schedule.';
+      return reply.code(message.includes('not found') ? 404 : 400).send({ error: message });
+    }
+  });
+
+  app.delete('/api/bridge/schedules/:id', { preHandler: requireBridgeSecret }, async (request, reply) => {
+    if (!schedules) {
+      return reply.code(503).send({ error: 'Schedule store is unavailable.' });
+    }
+    const id = Number((request.params as { id?: string }).id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return reply.code(400).send({ error: 'Invalid schedule ID.' });
+    }
+    const existing = schedules.getById(id);
+    if (!existing) return reply.code(404).send({ error: 'Schedule not found.' });
+    schedules.delete(id);
+    orchestrator.recordSystemAudit(
+      'Scheduler (Agent)',
+      `Agent deleted ${existing.kind} #${existing.id} "${existing.name}".`,
+      'skipped'
+    );
+    return { ok: true };
+  });
 
   // Operator File Manager endpoints
   app.get('/api/files', { preHandler: requireAuth }, async (request, reply) => {

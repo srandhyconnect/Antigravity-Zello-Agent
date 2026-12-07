@@ -11,6 +11,7 @@ import type {
   GeminiSkillScope,
   McpServerCreateInput,
   McpServerListResponse,
+  ScheduledJobEntry,
   ServiceStatusDetail,
   SttConfig,
   TerminalSessionMode,
@@ -70,9 +71,15 @@ import type { WhatsAppContactStore } from '../store/contacts.js';
 import { FileManagerStore } from '../store/files.js';
 import { loadExistingGraphifyJson, scanWorkspaceCodeGraph } from '../graph/scanner.js';
 import { compileSoulAndMemoryPrompt, type MemoryStore } from '../store/memory.js';
+import type { ScheduleStore } from '../store/schedules.js';
 import type { SettingsStore } from '../store/settings.js';
 import type { CredentialVaultStore } from '../store/vault.js';
 import type { VoiceProfileStore } from '../store/voice-profiles.js';
+import {
+  SchedulerEngine,
+  type ScheduleExecutionContext,
+  type ScheduleExecutionOutcome
+} from '../scheduler/engine.js';
 
 interface OutboundTxJob {
   direction: ActivityDirection;
@@ -138,6 +145,7 @@ export class BridgeOrchestrator extends EventEmitter {
   private readonly microsoftEdgeTts = new MicrosoftEdgeTtsProvider();
   private readonly f5Tts = new F5TtsProvider();
   private readonly voiceEmbedder: AdaptiveSpeakerEmbedder;
+  private readonly schedulerEngine: SchedulerEngine | null;
   private readonly startedAt = Date.now();
   private txQueue: OutboundTxJob[] = [];
   private activeTxStreams = new Set<AsyncPushQueue<string>>();
@@ -163,10 +171,14 @@ export class BridgeOrchestrator extends EventEmitter {
     private readonly memory?: MemoryStore,
     private readonly vault?: CredentialVaultStore,
     private readonly voiceProfiles?: VoiceProfileStore,
-    voiceEmbedder?: AdaptiveSpeakerEmbedder
+    voiceEmbedder?: AdaptiveSpeakerEmbedder,
+    private readonly schedules?: ScheduleStore
   ) {
     super();
     this.voiceEmbedder = voiceEmbedder ?? new AdaptiveSpeakerEmbedder(dataDir);
+    this.schedulerEngine = schedules
+      ? new SchedulerEngine(schedules, (job, ctx) => this.executeScheduledJob(job, ctx))
+      : null;
     this.files = new FileManagerStore(dataDir);
     this.zello = new ZelloBridgeClient();
     this.whatsapp = new BaileysWhatsAppBridge(dataDir, contacts, wasaSecrets);
@@ -265,14 +277,181 @@ export class BridgeOrchestrator extends EventEmitter {
     this.zello.applyConfig(config.zello);
     this.applyEffectiveWhatsAppConfig();
     this.telegram.applyConfig(config.telegram);
+    this.schedulerEngine?.start();
     this.emitSnapshot();
   }
 
   stop(): void {
+    this.schedulerEngine?.stop();
     this.zello.disconnect(true);
     this.whatsapp.disconnect(true);
     this.telegram.disconnect(true);
     this.geminiLiveAgent.reset();
+  }
+
+  async triggerScheduleNow(id: number) {
+    if (!this.schedulerEngine) {
+      throw new Error('Scheduler engine is not initialized.');
+    }
+    return this.schedulerEngine.triggerNow(id);
+  }
+
+  async tickScheduler(nowMs = Date.now()): Promise<number> {
+    if (!this.schedulerEngine) return 0;
+    return this.schedulerEngine.tick(nowMs);
+  }
+
+  private async executeScheduledJob(
+    job: ScheduledJobEntry,
+    ctx: ScheduleExecutionContext
+  ): Promise<ScheduleExecutionOutcome> {
+    const agentLabel = this.settings.getSoul().agentName || 'Antigravity';
+    const labelPrefix = job.kind === 'reminder' ? 'Pengingat' : 'Jadwal';
+    const muteZello = ctx.quietActive && job.quietMode === 'mute_zello';
+    const delivered: string[] = [];
+
+    if (job.actionType === 'subagent_task') {
+      const agyConfig = this.settings.getAntigravity();
+      if (!agyConfig.enabled || !agyConfig.endpoint.trim() || !agyConfig.bridgeSecret.trim()) {
+        const errMsg = 'Antigravity CLI bridge is disabled or unconfigured for scheduled subagent task.';
+        this.recordSystemAudit('Scheduler', `${job.name}: ${errMsg}`, 'error');
+        return { status: 'error', summary: errMsg, errorMessage: errMsg };
+      }
+
+      const taskPrompt = [
+        `[Scheduled ${job.kind === 'cron' ? 'Cron Job' : 'Reminder'}: ${job.name}]`,
+        job.payloadText,
+        muteZello
+          ? 'Note: Currently inside quiet hours; keep the report concise.'
+          : ''
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      const started = await this.antigravityClient.startBackgroundJob({
+        task: taskPrompt,
+        sender: `Scheduler (${job.name})`,
+        config: agyConfig,
+        voiceSystemPrompt: this.getCompiledSoulPrompt(),
+        isolated: job.isolated,
+        source: 'subagent'
+      });
+
+      const summary = `Dispatched subagent ${started.jobId} for "${job.name}".`;
+      this.recordSystemAudit('Scheduler', summary, 'ok');
+      return { status: 'ok', summary };
+    }
+
+    if (job.actionType === 'webhook') {
+      if (!job.webhookUrl) {
+        return { status: 'error', summary: 'Missing webhook URL.', errorMessage: 'Missing webhook URL.' };
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15_000);
+      try {
+        const res = await fetch(job.webhookUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            event: 'schedule_triggered',
+            scheduleId: job.id,
+            name: job.name,
+            kind: job.kind,
+            payloadText: job.payloadText,
+            triggeredBy: ctx.triggeredBy,
+            triggeredAt: Date.now()
+          })
+        });
+        if (!res.ok) {
+          const bodyPreview = (await res.text().catch(() => '')).slice(0, 200);
+          const errMsg = `Webhook HTTP ${res.status}${bodyPreview ? `: ${bodyPreview}` : ''}`;
+          this.recordSystemAudit('Scheduler', `${job.name}: ${errMsg}`, 'error');
+          return { status: 'error', summary: errMsg, errorMessage: errMsg };
+        }
+        delivered.push(`Webhook HTTP ${res.status}`);
+      } finally {
+        clearTimeout(timer);
+      }
+
+      if (!job.payloadText.trim()) {
+        const summary = `Webhook "${job.name}" delivered (${delivered.join(', ')}).`;
+        this.recordSystemAudit('Scheduler', summary, 'ok');
+        return { status: 'ok', summary };
+      }
+    }
+
+    // Direct announcement (or optional post-webhook notification) across configured channels
+    const spokenText =
+      job.kind === 'reminder'
+        ? `Pengingat ${job.name}. ${job.payloadText}`
+        : job.payloadText;
+    const textMessage = `[${agentLabel} | ${labelPrefix}: ${job.name}]\n${job.payloadText}`;
+
+    if (job.channels.zello && !muteZello) {
+      const enqueued = this.enqueueOutboundTts('agy_to_zello', `${labelPrefix}: ${job.name}`, spokenText);
+      if (enqueued) {
+        delivered.push('Zello Radio');
+      }
+    } else if (job.channels.zello && muteZello) {
+      delivered.push('Zello muted (quiet hours)');
+    }
+
+    if (job.channels.whatsapp) {
+      const waConfig = this.settings.getWhatsApp();
+      const waStatus = this.whatsapp.getStatus();
+      if (waConfig.enabled && !this.isWhatsAppSuppressedByAntigravity() && waStatus.state === 'connected') {
+        const targetJid = resolveWhatsAppJobNotificationTarget(waConfig, waStatus.linkedJid);
+        if (targetJid) {
+          try {
+            await this.whatsapp.sendText(targetJid, textMessage);
+            this.recordLog({
+              direction: 'agy_to_wa',
+              status: 'ok',
+              sender: `${labelPrefix}: ${job.name}`,
+              textContent: textMessage
+            });
+            delivered.push('WhatsApp');
+          } catch (err) {
+            this.recordSystemAudit(
+              'Scheduler',
+              `WhatsApp delivery failed for "${job.name}": ${err instanceof Error ? err.message : 'unknown error'}`,
+              'error'
+            );
+          }
+        }
+      }
+    }
+
+    if (job.channels.telegram) {
+      const tgConfig = this.settings.getTelegram();
+      if (tgConfig.enabled && this.telegram.getStatus().state === 'connected') {
+        const targetChatId = resolveTelegramNotificationTarget(tgConfig);
+        if (targetChatId) {
+          try {
+            await this.telegram.sendText(targetChatId, textMessage);
+            this.recordLog({
+              direction: 'agy_to_tg',
+              status: 'ok',
+              sender: `${labelPrefix}: ${job.name}`,
+              textContent: textMessage
+            });
+            delivered.push('Telegram');
+          } catch (err) {
+            this.recordSystemAudit(
+              'Scheduler',
+              `Telegram delivery failed for "${job.name}": ${err instanceof Error ? err.message : 'unknown error'}`,
+              'error'
+            );
+          }
+        }
+      }
+    }
+
+    const channelSummary = delivered.length > 0 ? delivered.join(', ') : 'Audit log only (no active channels)';
+    const summary = `Executed "${job.name}" -> ${channelSummary}.`;
+    this.recordSystemAudit('Scheduler', summary, 'ok');
+    return { status: 'ok', summary };
   }
 
   reloadZello(): void {
@@ -335,6 +514,7 @@ export class BridgeOrchestrator extends EventEmitter {
         : '- For ANY actionable request, speak 1 brief natural confirmation and delegate it immediately via run_antigravity_task.',
       '- While subagents are working in the background, keep the radio channel responsive: answer follow-up chat, check progress with check_antigravity_jobs if asked, or cancel with cancel_antigravity_job if asked.',
       '- Never ask for or speak raw passwords, tokens, or SSH keys. Use list_vault_aliases only to check alias names and instruct the subagent to use the vault broker.',
+      '- When the user asks to set a reminder, timer, or recurring cronjob (or check/snooze/delete schedules), call create_schedule, list_schedules, snooze_schedule, or delete_schedule and confirm briefly with the scheduled time.',
       soul.allowAgentMemoryWrite
         ? '- When the user asks you to remember a preference, fact, or rule, call save_memory and confirm briefly.'
         : ''
@@ -464,6 +644,86 @@ export class BridgeOrchestrator extends EventEmitter {
           `Agent saved memory [${created.category}]: ${created.title}`
         );
         return { ok: true, saved: { id: created.id, title: created.title, category: created.category } };
+      }
+
+      if (name === 'create_schedule') {
+        if (!this.schedules) {
+          return { ok: false, error: 'Schedule store is unavailable.' };
+        }
+        const smartText = typeof args.smartText === 'string' ? args.smartText.trim() : undefined;
+        const scheduleName = typeof args.name === 'string' ? args.name.trim() : undefined;
+        const cronExpr = typeof args.cronExpr === 'string' ? args.cronExpr.trim() : undefined;
+        const payloadText = typeof args.payloadText === 'string' ? args.payloadText.trim() : undefined;
+        const timezone = typeof args.timezone === 'string' ? args.timezone.trim() : undefined;
+        const actionType =
+          args.actionType === 'announce' || args.actionType === 'subagent_task'
+            ? args.actionType
+            : undefined;
+        const created = this.schedules.create({
+          smartText,
+          name: scheduleName,
+          scheduleType: cronExpr ? 'cron' : undefined,
+          cronExpr,
+          payloadText,
+          actionType,
+          timezone,
+          source: 'agent'
+        });
+        this.recordSystemAudit(
+          'Scheduler (Live)',
+          `Created ${created.kind} #${created.id} "${created.name}" (${created.humanSchedule ?? created.scheduleType}).`
+        );
+        return {
+          ok: true,
+          schedule: {
+            id: created.id,
+            name: created.name,
+            kind: created.kind,
+            actionType: created.actionType,
+            humanSchedule: created.humanSchedule,
+            nextRunAt: created.nextRunAt
+          }
+        };
+      }
+
+      if (name === 'list_schedules') {
+        if (!this.schedules) return { ok: false, error: 'Schedule store is unavailable.' };
+        const kind =
+          args.kind === 'reminder' || args.kind === 'cron' ? args.kind : 'all';
+        const items = this.schedules.list({ kind });
+        return {
+          ok: true,
+          count: items.length,
+          schedules: items.slice(0, 20).map((s) => ({
+            id: s.id,
+            name: s.name,
+            kind: s.kind,
+            actionType: s.actionType,
+            enabled: s.enabled,
+            humanSchedule: s.humanSchedule,
+            nextRunAt: s.nextRunAt
+          }))
+        };
+      }
+
+      if (name === 'snooze_schedule') {
+        if (!this.schedules) return { ok: false, error: 'Schedule store is unavailable.' };
+        const id = Number(args.id);
+        const minutes = args.minutes !== undefined ? Number(args.minutes) : 10;
+        const snoozed = this.schedules.snooze(id, Number.isFinite(minutes) ? minutes : 10);
+        if (!snoozed) return { ok: false, error: `Schedule #${id} not found.` };
+        this.recordSystemAudit('Scheduler (Live)', `Snoozed #${snoozed.id} "${snoozed.name}" by ${minutes}m.`);
+        return { ok: true, schedule: { id: snoozed.id, name: snoozed.name, nextRunAt: snoozed.nextRunAt } };
+      }
+
+      if (name === 'delete_schedule') {
+        if (!this.schedules) return { ok: false, error: 'Schedule store is unavailable.' };
+        const id = Number(args.id);
+        const existing = this.schedules.getById(id);
+        if (!existing) return { ok: false, error: `Schedule #${id} not found.` };
+        this.schedules.delete(id);
+        this.recordSystemAudit('Scheduler (Live)', `Deleted #${existing.id} "${existing.name}".`, 'skipped');
+        return { ok: true, deletedId: id };
       }
 
       return { ok: false, error: `Unknown tool "${name}".` };

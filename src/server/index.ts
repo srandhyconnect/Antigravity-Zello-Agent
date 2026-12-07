@@ -4,6 +4,7 @@ import { WhatsAppContactStore } from '../store/contacts.js';
 import { initDatabase } from '../store/db.js';
 import { ActivityLogStore } from '../store/logs.js';
 import { MemoryStore } from '../store/memory.js';
+import { ScheduleStore } from '../store/schedules.js';
 import { SettingsStore } from '../store/settings.js';
 import { CredentialVaultStore } from '../store/vault.js';
 import { VoiceProfileStore } from '../store/voice-profiles.js';
@@ -20,6 +21,7 @@ async function main() {
   const vault = new CredentialVaultStore(db, env.appSecret);
   const memory = new MemoryStore(db);
   const voiceProfiles = new VoiceProfileStore(db, env.dataDir);
+  const schedules = new ScheduleStore(db);
   const orchestrator = new BridgeOrchestrator(
     settings,
     logs,
@@ -28,7 +30,9 @@ async function main() {
     wasaSecrets,
     memory,
     vault,
-    voiceProfiles
+    voiceProfiles,
+    undefined,
+    schedules
   );
   const server = await buildServer({
     env,
@@ -38,6 +42,7 @@ async function main() {
     vault,
     memory,
     voiceProfiles,
+    schedules,
     orchestrator
   });
 
