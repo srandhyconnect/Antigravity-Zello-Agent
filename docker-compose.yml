@@ -4,6 +4,8 @@ services:
       context: .
       dockerfile: Dockerfile
     restart: unless-stopped
+    pids_limit: 128
+    mem_limit: 300m
     environment:
       NODE_ENV: production
       PORT: ${PORT:-3000}
@@ -31,14 +33,16 @@ services:
     security_opt:
       - no-new-privileges:true
     pids_limit: 128
-    mem_limit: 1024m
+    mem_limit: 512m
     environment:
+      NODE_OPTIONS: "--max-old-space-size=384"
       AGY_BRIDGE_HOST: 0.0.0.0
       AGY_BRIDGE_PORT: 8787
       AGY_BRIDGE_SECRET: ${AGY_BRIDGE_SECRET:-change-this-bridge-secret-min-16-chars}
       AGY_BIN: ${AGY_BIN:-gemini}
       AGY_WORKSPACE: /workspace
       AGY_PREWARM: ${AGY_PREWARM:-false}
+      AGY_MAX_BG_JOBS: ${AGY_MAX_BG_JOBS:-2}
       AGENT_BASE_URL: http://antigravity-zello-agent:3000
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
     expose:

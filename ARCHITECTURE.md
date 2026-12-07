@@ -144,7 +144,7 @@ All persistent app data lives in `${DATA_DIR}` (`./data` locally, `/data` in Doc
 - **Encrypted at Rest:** All provider keys, Zello secrets, bridge tokens, and Credential Vault values use AES-256-GCM keyed from `APP_SECRET`.
 - **Zero Plaintext Exposure:** Dashboard APIs return masked previews only; `scripts/agy-vault.ts` injects resolved credentials directly into child processes/HTTP requests without printing them.
 - **Session & CSRF Hardening:** Per-IP and global login rate limiting (`429` + `Retry-After`), timing-safe password check, `HttpOnly` + `SameSite=Strict` cookies, security headers, and strict same-origin checks on mutating routes.
-- **Container Hardening (`agy-sandbox`):** Non-root UID `1000`, `cap_drop: [ALL]`, `no-new-privileges:true`, `pids_limit: 128`, `mem_limit: 1024m`, private internal network only, no mount to `/data` or host filesystem.
+- **Container Hardening (`agy-sandbox`):** Non-root UID `1000`, `cap_drop: [ALL]`, `no-new-privileges:true`, `pids_limit: 128`, `mem_limit: 512m` (`NODE_OPTIONS=--max-old-space-size=384`), private internal network only, no mount to `/data` or host filesystem.
 
 ## 7. Health Check Contract (`GET /api/health`)
 

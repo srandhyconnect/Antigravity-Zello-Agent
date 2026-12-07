@@ -24,6 +24,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import http from 'node:http';
 import { loadExistingGraphifyJson, scanWorkspaceCodeGraph } from '../src/graph/scanner.js';
@@ -49,6 +50,9 @@ const AGY_SKIP_PERMISSIONS = process.env.AGY_SKIP_PERMISSIONS === 'true';
 const AGY_PREWARM = process.env.AGY_PREWARM !== 'false';
 
 const AGENT_BASE_URL = (process.env.AGENT_BASE_URL || process.env.MUSE_ZELLO_URL || '').trim().replace(/\/+$/, '');
+const BRIDGE_SCRIPTS_DIR = path.dirname(fileURLToPath(import.meta.url));
+const SUBAGENT_SCRIPT_PATH = path.join(BRIDGE_SCRIPTS_DIR, 'agy-subagent.ts');
+const VAULT_SCRIPT_PATH = path.join(BRIDGE_SCRIPTS_DIR, 'agy-vault.ts');
 const AGY_MCP_CONFIG_PATH =
   (process.env.AGY_MCP_CONFIG_PATH || '').trim() ||
   path.join(os.homedir(), '.gemini', 'config', 'mcp_config.json');
@@ -468,15 +472,15 @@ class PersistentAgySession {
           '- For casual conversation, quick questions, or status checks, answer directly and briefly.',
           '- For ANY coding edit, file build, install, multi-step SSH/server task, research, or long-running work: NEVER execute it yourself AND NEVER call `invoke_subagent` (because `invoke_subagent` blocks this stream-json turn and locks the radio channel as Busy until the subagent finishes).',
           '- Instead, IMMEDIATELY dispatch a non-blocking background subagent using `run_command` with:',
-          "  `bun run scripts/agy-subagent.ts dispatch --stdin <<'EOF'` followed by a complete, self-contained task brief and `EOF`.",
+          `  \`bun run ${SUBAGENT_SCRIPT_PATH} dispatch --stdin <<'EOF'\` followed by a complete, self-contained task brief and \`EOF\`.`,
           '- Include all necessary context, target paths, rules, and vault instructions in that brief because the background subagent starts in a fresh session.',
           '- As soon as `agy-subagent.ts dispatch` returns a `jobId`, immediately give the user 1 to 2 short natural spoken sentences confirming the subagent is working in the background and end your turn right away so you stay Warm Ready for the next voice message.',
-          '- To inspect or stop running subagents when the user asks, run `bun run scripts/agy-subagent.ts list`, `bun run scripts/agy-subagent.ts status <jobId>`, or `bun run scripts/agy-subagent.ts cancel <jobId>`.',
+          `- To inspect or stop running subagents when the user asks, run \`bun run ${SUBAGENT_SCRIPT_PATH} list\`, \`bun run ${SUBAGENT_SCRIPT_PATH} status <jobId>\`, or \`bun run ${SUBAGENT_SCRIPT_PATH} cancel <jobId>\`.`,
           '- When a background subagent finishes or fails, the bridge announces the summary automatically over Zello and attaches the report to your next turn context.'
         ].join('\n')
       );
       promptSections.push(
-        '[Vault Broker Rule]\nNever ask for or print raw passwords. If a task needs credentials, discover aliases with `bun run scripts/agy-vault.ts list` and execute via `bun run scripts/agy-vault.ts ssh|http|exec <alias> ...`.'
+        `[Vault Broker Rule]\nNever ask for or print raw passwords. If a task needs credentials, discover aliases with \`bun run ${VAULT_SCRIPT_PATH} list\` and execute via \`bun run ${VAULT_SCRIPT_PATH} ssh|http|exec <alias> ...\`.`
       );
       this.injectedPromptKey = promptKey;
     }
@@ -880,7 +884,7 @@ function startBackgroundJob(params: {
     promptSections.push(`[Voice Bridge Instructions]\n${effectiveVoicePrompt}`);
   }
   promptSections.push(
-    '[Vault Broker Rule]\nNever ask for or print raw passwords. If a task needs credentials, discover aliases with `bun run scripts/agy-vault.ts list` and execute via `bun run scripts/agy-vault.ts ssh|http|exec <alias> ...`.'
+    `[Vault Broker Rule]\nNever ask for or print raw passwords. If a task needs credentials, discover aliases with \`bun run ${VAULT_SCRIPT_PATH} list\` and execute via \`bun run ${VAULT_SCRIPT_PATH} ssh|http|exec <alias> ...\`.`
   );
   promptSections.push(
     `[Background ${jobSource === 'subagent' ? 'Subagent' : 'Sandbox'} Task from ${params.sender || 'operator'}]\n${params.task.trim()}\n\nExecute this task thoroughly on your own. Finish with a clear, natural, spoken-friendly 2-3 sentence summary (plain TTS text, no markdown or bullet lists) so it sounds great when announced automatically over Zello radio.`
@@ -893,6 +897,8 @@ function startBackgroundJob(params: {
     env: {
       ...process.env,
       AGY_BRIDGE_URL: AGY_BRIDGE_SELF_URL,
+      AGENT_BASE_URL: AGENT_BASE_URL || 'http://127.0.0.1:3000',
+      MUSE_ZELLO_URL: AGENT_BASE_URL || 'http://127.0.0.1:3000',
       MUSE_ZELLO_BRIDGE_SECRET: BRIDGE_SECRET
     }
   });
