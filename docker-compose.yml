@@ -41,6 +41,8 @@ services:
       AGY_BRIDGE_PORT: 8787
       AGY_BRIDGE_SECRET: ${AGY_BRIDGE_SECRET:-agy-internal-sandbox-bridge-auto-key}
       AGY_BIN: ${AGY_BIN:-agy}
+      AGY_MODE: ${AGY_MODE:-auto}
+      AGY_SKIP_PERMISSIONS: ${AGY_SKIP_PERMISSIONS:-true}
       AGY_WORKSPACE: /workspace
       AGY_PREWARM: ${AGY_PREWARM:-false}
       AGY_MAX_BG_JOBS: ${AGY_MAX_BG_JOBS:-2}

@@ -13,9 +13,9 @@
  *   AGY_BRIDGE_PORT           Bind port (default: 8787)
  *   AGY_BIN                   Path to agy binary (default: agy)
  *   AGY_WORKSPACE             Working directory for agy (default: current directory)
- *   AGY_MODE                  Optional agy --mode flag (e.g. accept-edits, auto, plan)
+ *   AGY_MODE                  agy --mode flag (default: auto; e.g. accept-edits, auto, plan)
  *   AGY_SANDBOX               Set "true" to pass --sandbox to agy
- *   AGY_SKIP_PERMISSIONS      Set "true" to pass --dangerously-skip-permissions to agy
+ *   AGY_SKIP_PERMISSIONS      Pass --dangerously-skip-permissions to agy (default: true; set "false" to prompt)
  *   AGY_PREWARM               Set "false" to skip pre-warming a session on startup (default: true)
  *   MUSE_ZELLO_URL            Base URL of muse-zello (passed to agy-vault broker)
  */
@@ -34,7 +34,7 @@ const PORT = Number(process.env.AGY_BRIDGE_PORT || '8787') || 8787;
 const BRIDGE_SECRET = (process.env.AGY_BRIDGE_SECRET || '').trim();
 const AGY_BIN = process.env.AGY_BIN || 'agy';
 const AGY_WORKSPACE = process.env.AGY_WORKSPACE || process.cwd();
-const AGY_MODE = (process.env.AGY_MODE || '').trim();
+const AGY_MODE = (process.env.AGY_MODE ?? 'auto').trim();
 const AGY_SANDBOX = process.env.AGY_SANDBOX === 'true';
 const AGY_SANDBOX_ROOT =
   (process.env.AGY_SANDBOX_ROOT || '').trim() || path.join(os.tmpdir(), 'agy-sandboxes');
@@ -46,7 +46,7 @@ const AGY_MAX_BG_JOBS = Math.max(1, Math.min(8, Number(process.env.AGY_MAX_BG_JO
 const AGY_JOB_TIMEOUT_MS =
   Math.max(30, Math.min(1800, Number(process.env.AGY_JOB_TIMEOUT_SEC || '900') || 900)) * 1000;
 const AGY_BRIDGE_SELF_URL = `http://${HOST === '0.0.0.0' ? '127.0.0.1' : HOST}:${PORT}`;
-const AGY_SKIP_PERMISSIONS = process.env.AGY_SKIP_PERMISSIONS === 'true';
+const AGY_SKIP_PERMISSIONS = process.env.AGY_SKIP_PERMISSIONS !== 'false';
 const AGY_PREWARM = process.env.AGY_PREWARM !== 'false';
 
 const AGENT_BASE_URL = (process.env.AGENT_BASE_URL || process.env.MUSE_ZELLO_URL || '').trim().replace(/\/+$/, '');
@@ -1621,10 +1621,17 @@ class SandboxTerminalManager {
     const hasGemini = commandExists('gemini');
     const hasAgy = commandExists(AGY_BIN);
 
+    const buildAgyInteractiveCmd = () => {
+      const parts = [AGY_BIN];
+      if (AGY_MODE) parts.push('--mode', AGY_MODE);
+      if (AGY_SKIP_PERMISSIONS) parts.push('--dangerously-skip-permissions');
+      return parts.join(' ');
+    };
+
     let targetCmd = '';
     if (mode === 'gemini_auth') {
       if (hasAgy) {
-        targetCmd = AGY_BIN;
+        targetCmd = buildAgyInteractiveCmd();
       } else if (hasGemini) {
         targetCmd = 'gemini';
       } else {
@@ -1634,7 +1641,7 @@ class SandboxTerminalManager {
       }
     } else if (mode === 'gemini_cli') {
       if (hasAgy) {
-        targetCmd = AGY_BIN;
+        targetCmd = buildAgyInteractiveCmd();
       } else if (hasGemini) {
         targetCmd = 'gemini';
       } else {

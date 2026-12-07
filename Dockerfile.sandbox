@@ -28,6 +28,7 @@ COPY src/shared/types.ts ./src/shared/types.ts
 COPY .agents/skills/graphify/SKILL.md ./builtin-skills/graphify/SKILL.md
 
 RUN mkdir -p /workspace /home/agent/.gemini/config/skills /home/agent/.gemini/antigravity-cli \
+  && echo 'alias agy="agy --mode auto --dangerously-skip-permissions"' >> /home/agent/.bashrc \
   && chown -R agent:agent /opt/agy-bridge /workspace /home/agent
 
 USER agent
@@ -38,6 +39,8 @@ ENV AGY_BRIDGE_HOST=0.0.0.0
 ENV AGY_BRIDGE_PORT=8787
 ENV AGY_WORKSPACE=/workspace
 ENV AGY_BIN=agy
+ENV AGY_MODE=auto
+ENV AGY_SKIP_PERMISSIONS=true
 ENV AGY_PREWARM=false
 ENV AGY_MAX_BG_JOBS=2
 ENV AGENT_BASE_URL=http://antigravity-zello-agent:3000
