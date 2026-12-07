@@ -1,194 +1,161 @@
-# System Architecture: Muse-Zello
+# System Architecture: Antigravity-Zello-Agent
 
 ## 1. High-Level Topology
 
-Muse-Zello runs as a **single Node.js (TypeScript) process** serving both the compiled Svelte operator dashboard and the real-time audio/messaging bridge. This keeps memory usage low on small VPS instances and allows running the complete system locally on macOS without Docker.
+**Antigravity-Zello-Agent** runs as a fast **Bun + TypeScript** control-plane and real-time voice/messaging bridge (`antigravity-zello-agent`), paired with an optional hardened non-root sidecar sandbox container (`agy-sandbox`) for executing Gemini / Antigravity CLI, skills, MCP tools, interactive PTY auth, and codebase graph scanning.
 
 ```text
-                        ┌──────────────────────────────────────────────────────┐
-                        │          Muse-Zello (Single Container / Process)     │
-                        │                                                      │
- [Browser / Dashboard] ─┼─▶ HTTP + SSE (Fastify) ◀──▶ SQLite (/data/app.db)    │
-                        │          │                       (AES-256-GCM keys)  │
-                        │          ▼                                           │
-                        │   Bridge Orchestrator (State Machine + Queues)       │
-                        │     ├── Zello Client (WS + Opus decode/encode)       │
-                        │     ├── Audio Pipeline (ffmpeg + text sanitizer)     │
-                        │     ├── STT Provider (Groq / ElevenLabs Scribe)      │
-                        │     ├── TTS Provider (Qwen / ElevenLabs API)         │
-                        │     └── WhatsApp Client (Baileys -> /data/wa-auth)   │
-                        └───────────────┬──────────────────────┬───────────────┘
-                                        │                      │
-                                        ▼                      ▼
-                         Zello Channel API (WSS)        WhatsApp Servers
-                         Groq / ElevenLabs APIs (HTTPS)    (AI Agent Chat)
-                         Qwen Cloud DashScope (HTTPS)
+                       +----------------------------------------------------------------+
+                       |        antigravity-zello-agent (Main Process / Container)      |
+                       |                                                                |
+[Browser Console] -----+--> Fastify HTTP + SSE + Auth <--> SQLite (/data)               |
+ (Svelte 5 + Vite)     |           |                       (AES-256-GCM encrypted)      |
+                       |           v                                                    |
+                       |   Bridge Orchestrator (Radio Coordinator + Playback Queues)    |
+                       |     |-- Zello Client (WSS + Opus + Radio FX + Barge-In)        |
+                       |     |-- Voice Identity (ONNX / Acoustic MFCC Embedder)         |
+                       |     |-- STT (Groq Whisper / ElevenLabs Scribe)                 |
+                       |     |-- TTS (Qwen / ElevenLabs / Google Gemini / Cloud)        |
+                       |     |-- Gemini Live Native Audio Voice Agent (WebSocket)       |
+                       |     |-- WhatsApp Coordinator (Baileys + Allowlist + Files)     |
+                       |     |-- File Manager Store (/data/files, path-jailed)          |
+                       |     |-- Soul, Memory & Zero-Exposure Credential Vault          |
+                       +--------------------+-----------------------+-------------------+
+                                            |                       |
+                    Private Docker Network  |                       | External APIs
+                   (http://agy-sandbox:8787)|                       v
+                                            v             Zello WSS, WhatsApp, Groq,
+                       +--------------------------------+ Qwen, ElevenLabs, Google APIs
+                       |   agy-sandbox (Hardened Non-Root Sidecar, UID 1000)            |
+                       |   - scripts/agy-bridge.ts (NDJSON stream, subagents, skills,   |
+                       |     MCP, PTY terminal + OAuth capture, Code Graph API)         |
+                       |   - @google/gemini-cli + built-in graphify skill               |
+                       |   - Volumes: /home/agent/.gemini & /workspace                  |
+                       |   - cap_drop: ALL, no-new-privileges, zero /data access        |
+                       +----------------------------------------------------------------+
 ```
 
 ## 2. Technology Stack
 
-| Layer | Choice | Rationale |
-|-------|--------|-----------|
-| Runtime | Node.js 22 LTS + TypeScript | Native ESM, built-in `fetch`, stable Baileys ecosystem, low memory overhead. |
-| HTTP & Realtime | Fastify + Server-Sent Events (SSE) | Fast, minimal footprint, serves static Vite bundle + REST API + live QR/status/log stream on one port. |
-| Frontend | Svelte 5 + Vite + TypeScript | Lightweight SPA compiled to static files in production; minimal runtime overhead and fast HMR via Vite proxy in `npm run dev`. |
-| WhatsApp Engine | `@whiskeysockets/baileys` | Pure WebSocket protocol implementation; avoids Chromium/Puppeteer RAM overhead. |
-| Zello Engine | `ws` + Opus (`@discordjs/opus` or `opusscript` + `ffmpeg`) | Handles Zello Channel API JSON commands and binary Opus frames directly. |
-| Audio Transcoding | `ffmpeg` (child process) | Reliable cross-platform audio resampling and format conversion (WAV/MP3/PCM/Opus) on macOS and Debian/Alpine Docker. |
-| Database | SQLite (`better-sqlite3`) | Zero external DB service, synchronous fast reads/writes, single file backup inside `/data`. |
-| Deployment | Single `Dockerfile` (`node:22-slim` + `ffmpeg`) | Native build and volume mounting on Dokploy. |
+| Layer | Technology | Rationale |
+|-------|------------|-----------|
+| Runtime | Bun 1.2+ & TypeScript (Node 22 compatible) | Fast startup, built-in `bun:sqlite`, native ESM/TS execution, low RAM footprint. |
+| HTTP & Realtime | Fastify 5 + Server-Sent Events (SSE) | Single port serves static Vite bundle, authenticated REST APIs, and live SSE snapshots/logs/QR. |
+| Frontend | Svelte 5 + Vite 6 + Tailwind CSS 4 + DaisyUI 5 | Small static bundle, fine-grained runes reactivity, custom WCAG AA tokens + DaisyUI theme switcher. |
+| Zello Engine | `ws` + `opusscript` + `ffmpeg` | Direct Zello Channel API JSON commands and drift-compensated paced binary Opus framing. |
+| WhatsApp Engine | `@whiskeysockets/baileys` | Pure WebSocket multi-device protocol; zero Chromium/Puppeteer RAM overhead. |
+| Voice Identity | `sherpa-onnx-node` + Acoustic MFCC fallback | Local speaker verification without external cloud voiceprint dependencies. |
+| Agent Sandbox | `Dockerfile.sandbox` (`oven/bun:1-slim` + `@google/gemini-cli`) | Isolates CLI execution, PTY terminal, skills, and workspace from `/data` and host root. |
+| Database | SQLite (`antigravity-zello-agent.db`, WAL mode) | Embedded persistence in `/data` with AES-256-GCM application-layer secret encryption. |
 
-## 3. Directory & Module Boundaries
+## 3. Repository & Module Layout
 
 ```text
-muse-zello/
+Antigravity-Zello-Agent/
+├── .agents/skills/graphify/SKILL.md   # Built-in Graphify codebase mapping skill
+├── scripts/
+│   ├── agy-bridge.ts                  # Sandbox/host bridge (chat NDJSON, subagents, skills, MCP, PTY terminal, graph)
+│   ├── agy-subagent.ts                # Background subagent worker launcher
+│   ├── agy-vault.ts                   # Zero-exposure secret broker helper for agent commands
+│   └── agy-whatsapp.ts                # Authorized outbound WhatsApp file/message helper
 ├── src/
 │   ├── server/
-│   │   ├── index.ts             # Entry point: boot DB, orchestrator, HTTP server
-│   │   ├── auth.ts              # Password login, HMAC-signed HttpOnly session cookie
-│   │   ├── routes/
-│   │   │   ├── health.ts        # GET /api/health
-│   │   │   ├── config.ts        # GET/PUT masked settings & hot-reload trigger
-│   │   │   ├── whatsapp.ts      # QR state, reconnect, logout/reset, test message
-│   │   │   ├── zello.ts         # Connect/disconnect, test broadcast
-│   │   │   ├── testbench.ts     # Test STT / Test TTS endpoints
-│   │   │   └── events.ts        # GET /api/events (SSE for status, QR, live logs)
+│   │   ├── index.ts                   # Boot SQLite stores, orchestrator, and Fastify server
+│   │   ├── dev.ts                     # Local dev launcher (backend + Vite dev server)
+│   │   ├── env.ts                     # Environment loader & production password guards
+│   │   ├── auth.ts                    # Timing-safe login, rate limiter, HMAC Strict cookies
+│   │   └── app.ts                     # Fastify REST routes, CSRF guard, SSE stream, static web serving
 │   ├── orchestrator/
-│   │   └── bridge.ts            # Coordinates Zello <-> STT <-> WA <-> TTS queues
+│   │   ├── bridge.ts                  # Central Radio Coordinator state machine, RX/TX queues, barge-in
+│   │   └── whatsapp-routing.ts        # Strict default-deny allowlist, Self-Chat, reply target & outbound JID guard
 │   ├── bridges/
-│   │   ├── zello/
-│   │   │   ├── client.ts        # WebSocket lifecycle, logon, heartbeat, reconnect
-│   │   │   ├── protocol.ts      # Binary header pack/unpack (packet type 0x01)
-│   │   │   └── token.ts         # Consumer JWT generator (issuer + RSA private key)
-│   │   └── whatsapp/
-│   │       ├── interface.ts     # WhatsAppAdapter interface (for future OpenWA option)
-│   │       └── baileys.ts       # Built-in Baileys client, JID filter, anti-loop cache
+│   │   ├── zello/                     # Zello WS client, binary Opus packet framing, RS256 Consumer JWT
+│   │   ├── whatsapp/                  # Baileys adapter, WhatsAppAdapter interface, WASA crypto helpers
+│   │   ├── antigravity/               # HTTP/NDJSON bridge client (chat, monitor, skills, MCP, terminal, graph)
+│   │   └── gemini-live/               # Bidirectional Gemini Live native audio WebSocket agent
 │   ├── providers/
-│   │   ├── stt/
-│   │   │   ├── interface.ts     # SttProvider interface
-│   │   │   ├── groq.ts          # Groq OpenAI-compatible /audio/transcriptions client
-│   │   │   └── elevenlabs.ts    # ElevenLabs Scribe /speech-to-text client
-│   │   └── tts/
-│   │       ├── interface.ts     # TtsProvider interface
-│   │       ├── qwen.ts          # Alibaba Cloud DashScope / Qwen-TTS HTTP client
-│   │       └── elevenlabs.ts    # ElevenLabs /text-to-speech/{voice_id} client
+│   │   ├── stt/                       # Groq Whisper & ElevenLabs Scribe providers
+│   │   └── tts/                       # Qwen DashScope, ElevenLabs, Google Gemini, Gemini Live, Google Cloud TTS
 │   ├── audio/
-│   │   ├── opus.ts              # Opus frame decode/encode helpers & Zello codec header
-│   │   ├── ffmpeg.ts            # PCM <-> WAV/MP3 resampling helpers
-│   │   └── sanitizer.ts         # Markdown stripper, URL cleaner, TTS chunker
+│   │   ├── opus.ts                    # Opus encode/decode + Zello codec header helpers
+│   │   ├── ffmpeg.ts                  # PCM / WAV / MP3 / Opus resampling helpers
+│   │   ├── radio-fx.ts                # Optional analog carrier noise and end-of-TX click synthesis
+│   │   ├── sanitizer.ts               # Markdown stripper, URL cleaner, and sentence chunker
+│   │   └── voice-embedder.ts          # ONNX speaker embedding + Acoustic MFCC fallback
+│   ├── graph/
+│   │   └── scanner.ts                 # Zero-dependency AST/regex module scanner + graphify-out/graph.json loader
 │   ├── store/
-│   │   ├── db.ts                # SQLite init & migrations
-│   │   ├── crypto.ts            # AES-256-GCM encrypt/decrypt with APP_SECRET
-│   │   ├── settings.ts          # Typed config load/save/mask
-│   │   └── logs.ts              # Message & pipeline event log repository
-│   └── web/                     # Svelte 5 + Vite dashboard source
-├── Dockerfile
-├── .env.example
-└── package.json
+│   │   ├── db.ts                      # SQLite initialization & schema migrations
+│   │   ├── crypto.ts                  # AES-256-GCM encrypt/decrypt + secret masking
+│   │   ├── settings.ts                # Encrypted config repository with runtime hot-reload
+│   │   ├── logs.ts                    # Activity log repository (auto-pruned)
+│   │   ├── contacts.ts                # Cached WhatsApp contacts directory
+│   │   ├── memory.ts                  # Long-term agent memory CRUD & search
+│   │   ├── vault.ts                   # Zero-exposure encrypted Credential Vault store
+│   │   ├── voice-profiles.ts          # Enrolled/unknown speaker voiceprints & WAV samples
+│   │   └── files.ts                   # Path-jailed File Manager store (/data/files)
+│   ├── shared/types.ts                # Shared TypeScript contracts (API, config, bridge, terminal, graph)
+│   └── web/                           # Svelte 5 + Vite operator console (16 tabs)
+├── tests/                             # 12 Bun test suites (75 tests)
+├── Dockerfile                         # Main application container
+├── Dockerfile.sandbox                 # Hardened non-root Gemini CLI sidecar container
+└── docker-compose.yml                 # Dual-service Dokploy Compose stack (private agy_internal net)
 ```
 
-## 4. Detailed Data Flows
+## 4. Core Data Flows
 
-### 4.1 Inbound Flow: Zello Voice -> WhatsApp Text
+### 4.1 Inbound Zello Voice -> Radio Coordinator -> Zello TX
+1. Zello emits `on_stream_start` -> Opus frames -> `on_stream_stop`.
+2. Guards reject bot self-audio, unauthorized speakers, clips shorter than `minInboundMs`, or clips exceeding `maxInboundSeconds`. If the operator starts speaking while the agent is transmitting, barge-in immediately interrupts active TX playback and clears queued chunks.
+3. Optional **Voice Identity** runs in parallel with STT, matching the speaker against enrolled profiles or auto-capturing unknown speakers, and enforcing owner-only command policies when enabled.
+4. **Pipeline mode:** Audio is transcribed via Groq or ElevenLabs STT, sent with Soul + Memory context to the Antigravity/Gemini CLI bridge over streaming NDJSON (`POST /v1/chat/stream`), sanitized, synthesized via the configured TTS provider, optionally processed with Radio FX, and streamed back to Zello in paced 60 ms Opus frames.
+5. **Gemini Live mode:** Audio streams natively over WebSocket to `GeminiLiveVoiceAgent`, flushing pre-tool interim audio acknowledgements while tool calls execute.
 
-1. **Stream Start:** Zello sends JSON `on_stream_start` containing `stream_id`, `from` (Zello username), `codec: "opus"`, and `codec_header` (base64 encoded sample rate, frames per packet, frame size).
-2. **Guard Checks:**
-   - Reject if `from` equals the configured Zello bot username (anti-loop).
-   - If `allowedSpeakers` is configured, reject if `from` is not in the allowlist.
-3. **Packet Buffering:** Binary WebSocket frames with byte `0x01` (audio), matching `stream_id` (4 bytes big-endian), and `packet_id` (4 bytes big-endian) are collected in memory, bounded by `maxInboundSeconds` (default 120s).
-4. **Stream Stop:** On `on_stream_stop` (or silence/safety timeout):
-   - Ignore clips shorter than `minInboundMs` (default 500ms) to filter accidental PTT taps.
-   - Decode collected Opus packets to 16 kHz mono PCM, then wrap as WAV (or OGG) buffer.
-5. **STT (Groq or ElevenLabs):**
-   - `POST https://api.groq.com/openai/v1/audio/transcriptions` with `multipart/form-data`: `file`, `model: "whisper-large-v3-turbo"`, optional `language` (for example, `id`), and `response_format: "json"`.
-   - When ElevenLabs is selected, `POST https://api.elevenlabs.io/v1/speech-to-text` with `xi-api-key` and `multipart/form-data`: `file`, `model_id: "scribe_v1"`, and optional `language_code`.
-   - Record STT latency and transcribed text. If empty/whitespace, log as skipped and stop.
-6. **WhatsApp Delivery (Baileys):**
-   - Send text via `sock.sendMessage(targetJid, { text })`.
-   - Store the returned WhatsApp message ID in a short-lived in-memory LRU set (`sentMessageIds`) to guarantee anti-loop protection.
-   - Persist log entry in SQLite and emit SSE event to dashboard.
+### 4.2 WhatsApp Direct Coordinator Chat & File Transfer
+1. Incoming `messages.upsert` passes through `src/orchestrator/whatsapp-routing.ts`:
+   - Default-deny inbound isolation allows only explicitly configured contact JIDs (and optional Self-Chat protected by outbound text/message-ID fingerprinting).
+   - Optional command prefix and per-message `/voice` or `/silent` overrides are parsed.
+2. Incoming document/image/audio attachments are saved into the sandboxed File Manager (`/data/files/whatsapp-inbox/...`) and supplied to the Radio Coordinator as attachment context.
+3. Agent replies pass through a hard server-side outbound JID guard before sending to `same_chat` or `fixed_target` (or suppressed in `zello_only` mode). If `speakRepliesToZello` (or `/voice`) is active, the reply is also broadcast to Zello.
+4. Outbound files (`[[SEND_WA_FILE: <path>]]` or `POST /api/bridge/whatsapp/send-file` via `scripts/agy-whatsapp.ts`) are validated against the outbound JID guard before delivery.
 
-### 4.2 Outbound Flow: WhatsApp AI Reply -> Zello Voice
+### 4.3 Interactive Sandbox Terminal & Gemini CLI Auth
+1. Dashboard calls `POST /api/antigravity/terminal/start` with `mode: "gemini_auth" | "gemini_cli" | "shell"`.
+2. Fastify proxies with `Authorization: Bearer <bridgeSecret>` to `agy-sandbox` (`POST /v1/terminal/start`).
+3. `SandboxTerminalManager` spawns a PTY-wrapped process (`script`) inside `/workspace`, strips ANSI control sequences into a bounded 64 KB rolling buffer, and scans output for Google OAuth URLs (`authUrl`).
+4. Dashboard surfaces the detected `authUrl` in an OAuth helper panel and forwards submitted verification codes or shell commands via `POST /api/antigravity/terminal/input`.
+5. Gemini CLI credentials persist inside `/home/agent/.gemini` (`agy_sandbox_config` volume).
 
-1. **Message Event:** Baileys emits `messages.upsert` (`type: "notify"`).
-2. **Strict Filter:**
-   - Ignore if `msg.key.fromMe === true` or `sentMessageIds.has(msg.key.id)`.
-   - Ignore if `msg.key.remoteJid !== normalizedTargetJid`.
-   - Extract text from `conversation` or `extendedTextMessage.text`. Ignore non-text messages in v1 (log as ignored media).
-3. **Text Sanitization & Chunking:**
-   - Strip markdown syntax (`**`, `*`, `` ` ``, `#`, `>`), collapse repeated whitespace/newlines, replace raw long URLs with a spoken placeholder (for example, `"tautan"`), and remove decorative emojis if configured.
-   - Split text on sentence boundaries into chunks (default max ~400-500 characters per chunk) so TTS requests remain fast and Zello streams stay concise.
-4. **Sequential Playback Queue:**
-   - Enqueue chunks into a FIFO audio queue so multiple WhatsApp messages or chunks never overlap on the Zello channel.
-5. **TTS (Qwen Cloud / DashScope or ElevenLabs):**
-   - Send sanitized text to configured Qwen Cloud DashScope TTS endpoint (supporting configurable region URL: International `dashscope-intl.aliyuncs.com` or China `dashscope.aliyuncs.com`, model such as `qwen3-tts-flash` or `cosyvoice-v2`, and voice ID).
-   - When ElevenLabs is selected, `POST https://api.elevenlabs.io/v1/text-to-speech/{voice_id}?output_format=mp3_44100_128` with `xi-api-key`, `text`, and `model_id` (default `eleven_multilingual_v2`).
-   - Download or receive audio bytes (WAV/MP3/PCM).
-6. **Opus Encoding & Paced Zello Stream:**
-   - Convert TTS audio via `ffmpeg` to 16 kHz mono signed 16-bit PCM.
-   - Encode PCM into Opus frames (for example, 60 ms frame size, 1 frame per packet) and compute Zello's 4-byte `codec_header` (sample rate LE uint16, frames per packet uint8, frame size ms uint8).
-   - Send JSON `start_stream` command and wait for Zello's `stream_id` response.
-   - Stream binary audio packets (`0x01` + `stream_id` + `packet_id` + Opus payload) paced using a drift-compensated timer matching frame duration (60 ms per packet) so Zello plays cleanly without buffer overrun.
-   - Send JSON `stop_stream` command with `stream_id`.
-   - Persist log entry and emit SSE update to dashboard.
+### 4.4 Code Graph (`graphify` Skill & Zero-Dependency Scanner)
+1. `GET /api/graph` requests `GET /v1/graph` from `agy-sandbox` (falling back cleanly to scanning local `process.cwd()` when the sandbox bridge is disabled/offline).
+2. `src/graph/scanner.ts` checks for an existing `graphify-out/graph.json` (supporting both external `graphify` CLI `nodes`/`links` output and built-in scanner snapshots).
+3. `POST /api/graph/scan` walks up to 400 workspace source files (`.ts/.tsx/.js/.jsx/.svelte/.py/.go`, skipping `node_modules`, `.git`, `dist`, `data`), extracts exported symbols and resolved relative imports, computes `inDegree`/`outDegree`, groups by folder cluster, and persists `graphify-out/graph.json`.
 
-## 5. Zello Channel API Protocol Notes
+## 5. SQLite Schema & Persistence
 
-- **Consumer / Friends & Family:** Connects to `wss://zello.io/ws`. Requires an RS256-signed JWT `auth_token` generated from the Zello Developer `issuer` and PEM private key (or a pre-generated token), plus `username`, `password`, and `channel`.
-- **Zello Work:** Connects to `wss://zellowork.io/ws/<network_name>`. Uses `username`, `password`, and `channel` (`auth_token` optional/omitted).
-- **Reconnection:** WebSocket client monitors ping/pong keepalives and reconnects with capped exponential backoff (2s up to 60s) when disconnected.
+All persistent app data lives in `${DATA_DIR}` (`./data` locally, `/data` in Docker):
+- `${DATA_DIR}/antigravity-zello-agent.db`: SQLite database (WAL mode) storing `settings`, `activity_logs`, `whatsapp_contacts`, `wasa_secrets`, `agent_memories`, `credential_vault`, and `voice_profiles`.
+- `${DATA_DIR}/wa-auth/`: Baileys multi-device session files.
+- `${DATA_DIR}/files/`: Sandboxed File Manager root (inbox, bot outputs, uploads).
+- `${DATA_DIR}/voice-samples/`: Enrolled and auto-captured WAV samples (bounded pruning).
 
-## 6. SQLite Schema & Secret Management
+## 6. Security Boundaries
 
-Database file: `${DATA_DIR}/muse-zello.db` (WAL mode enabled).
+- **Encrypted at Rest:** All provider keys, Zello secrets, bridge tokens, and Credential Vault values use AES-256-GCM keyed from `APP_SECRET`.
+- **Zero Plaintext Exposure:** Dashboard APIs return masked previews only; `scripts/agy-vault.ts` injects resolved credentials directly into child processes/HTTP requests without printing them.
+- **Session & CSRF Hardening:** Per-IP and global login rate limiting (`429` + `Retry-After`), timing-safe password check, `HttpOnly` + `SameSite=Strict` cookies, security headers, and strict same-origin checks on mutating routes.
+- **Container Hardening (`agy-sandbox`):** Non-root UID `1000`, `cap_drop: [ALL]`, `no-new-privileges:true`, `pids_limit: 128`, `mem_limit: 1024m`, private internal network only, no mount to `/data` or host filesystem.
 
-### Table: `settings`
-- `key TEXT PRIMARY KEY` (for example, `zello`, `whatsapp`, `stt`, `tts`, `bridge`)
-- `value_json TEXT NOT NULL` (JSON payload; sensitive fields encrypted before serialization)
-- `updated_at INTEGER NOT NULL`
+## 7. Health Check Contract (`GET /api/health`)
 
-### Table: `activity_logs`
-- `id INTEGER PRIMARY KEY AUTOINCREMENT`
-- `created_at INTEGER NOT NULL`
-- `direction TEXT NOT NULL` (`zello_to_wa` | `wa_to_zello` | `system`)
-- `status TEXT NOT NULL` (`ok` | `skipped` | `error`)
-- `sender TEXT`
-- `text_content TEXT`
-- `stt_ms INTEGER`
-- `tts_ms INTEGER`
-- `audio_ms INTEGER`
-- `error_message TEXT`
-
-Retention: automatically prune `activity_logs` beyond the most recent 1,000 rows to keep disk usage flat on small VPS instances.
-
-### Encryption at Rest
-- Sensitive fields (`zello.password`, `zello.privateKey`, `zello.authToken`, `stt.apiKey`, `tts.apiKey`) are encrypted with `AES-256-GCM` using a 32-byte key derived from `APP_SECRET`.
-- API responses replace encrypted values with `{ configured: true, masked: "gsk_...4f2a" }` so the browser can show status without exposing raw keys.
-
-## 7. Security Boundaries
-
-- **Single Admin Session:** `ADMIN_PASSWORD` is verified with timing-safe comparison. Successful login issues an HMAC-SHA256 signed session cookie (`HttpOnly`, `SameSite=Lax`, `Secure` when behind HTTPS).
-- **Rate Limiting:** Basic login rate limiting protects against brute-force attempts on the public Dokploy domain.
-- **No Raw Secrets in Logs:** Structured logger redacts authorization headers, tokens, passwords, and private keys.
-
-## 8. Local Dev vs Dokploy Production
-
-| Aspect | Local macOS Dev | Dokploy Production |
-|--------|-----------------|--------------------|
-| Command | `npm run dev` (API + Vite dev server) | `node dist/server/index.js` (serves API + built `dist/web`) |
-| Docker | Not required | Single container built from root `Dockerfile` |
-| Data Directory | `./data/` (gitignored) | `/data` (Dokploy persistent volume mount) |
-| Dependencies | Local Node 22 + Homebrew `ffmpeg` | `node:22-slim` + `apt-get install -y ffmpeg` |
-| TLS / HTTPS | Plain `http://localhost:3000` | Terminated by Dokploy Traefik reverse proxy |
-
-### Health Check Contract (`GET /api/health`)
-Returns HTTP `200` when the HTTP server and SQLite database are responsive:
+Unauthenticated endpoint returning HTTP `200` when Fastify and SQLite are healthy without leaking secrets:
 
 ```json
 {
   "status": "ok",
   "uptimeSec": 1420,
   "zello": "connected",
-  "whatsapp": "connected"
+  "whatsapp": "connected",
+  "antigravity": "connected"
 }
 ```

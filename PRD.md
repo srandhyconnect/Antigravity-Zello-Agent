@@ -1,91 +1,89 @@
-# Product Requirements Document (PRD): Muse-Zello
+# Product Requirements Document (PRD): Antigravity-Zello-Agent
 
 ## 1. Overview
 
-Muse-Zello is a personal voice bridge and web configuration dashboard that connects a Zello Push-to-Talk (PTT) channel to a WhatsApp-based AI Agent. It lets a single user talk to their WhatsApp AI Agent hands-free using Zello and hear the agent's replies spoken back through Zello.
+**Antigravity-Zello-Agent** is a self-hosted personal voice coordinator, multi-channel AI agent bridge, and operator console connecting **Zello Push-to-Talk (PTT)**, **WhatsApp**, and an isolated **Gemini / Antigravity CLI sandbox**.
 
-The application runs as a single Node.js and TypeScript process so it can be tested directly on macOS without Docker and deployed as a single container on a low-spec VPS via Dokploy.
+It lets a single operator communicate with their AI agent hands-free over Zello radio or directly over WhatsApp (including bidirectional file transfers), run coding and infrastructure tasks inside a hardened Docker sandbox without exposing host root, authenticate Gemini CLI interactively in the browser, manage `SKILL.md` skills and MCP tool servers, and inspect workspace dependencies in an interactive **Code Graph**.
 
 ## 2. Problem Statement
 
-Interacting with an AI Agent on WhatsApp requires unlocking a phone, typing messages, and reading text replies. When driving, walking, or working hands-free, Push-to-Talk radio apps like Zello are faster to operate. Connecting Zello directly to a WhatsApp AI Agent requires bridging incompatible protocols (Zello Opus WebSocket streams, Speech-to-Text, WhatsApp messaging, and Text-to-Speech) and managing credentials safely from a browser without editing config files over SSH.
+Operating an AI coding and automation agent while mobile or multitasking requires switching between terminals, chat apps, SSH sessions, and browser tabs. Bridging Push-to-Talk voice, WhatsApp messaging, file exchange, secret handling, and interactive CLI auth safely requires:
+- Real-time bidirectional voice streaming (Zello Opus WebSocket, STT, TTS, or Gemini Live native audio).
+- Strict WhatsApp contact isolation so the AI agent never messages unauthorized chats.
+- Safe agent execution isolated from encrypted secrets, WhatsApp credentials, and the VPS host OS.
+- A unified web operator console requiring zero SSH file editing during day-to-day use.
 
 ## 3. Target User and Scope
 
 ### Target User
-- Single owner/operator (personal use only).
-- Operates Zello on mobile (or PTT handset) and accesses the web dashboard from a MacBook or mobile browser.
+- Single owner/operator (personal or solo engineering use).
+- Operates Zello on mobile or PTT handset, chats from personal WhatsApp, and manages the system from a desktop or mobile web browser.
 
-### In Scope (MVP v1)
-- Web dashboard with password authentication for configuring Zello, WhatsApp, STT, and TTS.
-- Real-time Zello Channel API connection (receive incoming voice streams, transmit outbound voice streams).
-- Speech-to-Text via Groq Whisper API (`whisper-large-v3-turbo`, default) or ElevenLabs Scribe API, with configurable language such as Indonesian `id` or auto-detect.
-- Built-in WhatsApp client via Baileys with QR pairing inside the dashboard and strict target JID filtering.
-- Text-to-Speech via Qwen Cloud (DashScope) API with text sanitization before synthesis.
-- Live status bar, live message/transcript activity log, and interactive Test STT / Test TTS controls.
-- Single-container Dockerfile ready for Dokploy with persistent `/data` storage.
+### In Scope (v2)
+- Password-protected web operator console with live SSE telemetry, RX/TX radio transmission oscilloscope, and dedicated Activity Log tab.
+- Zello Channel API bridge (Consumer and Zello Work) with paced Opus streaming, barge-in interruption, and optional analog Radio FX.
+- Speech-to-Text (Groq Whisper `whisper-large-v3-turbo`, ElevenLabs Scribe) and speaker Voice Identity (ONNX / Acoustic MFCC matching, auto-capture unknown speakers, owner-only command guard).
+- Text-to-Speech (Qwen Cloud DashScope, ElevenLabs, Google Gemini TTS, Google Gemini Live WebSocket, Google Cloud TTS) with text sanitization and chunking.
+- Antigravity / Gemini CLI bridge + Gemini Live native audio mode + background subagents with proactive radio completion announcements.
+- WhatsApp Direct Radio Coordinator (Baileys QR pairing, strict default-deny inbound allowlist, Self-Chat support with anti-loop fingerprinting, hard outbound JID guard, reply routing `same_chat` / `fixed_target` / `zello_only`, toggleable Zello audio playback with `/voice` and `/silent` overrides, and bidirectional file transfer).
+- Sandboxed File Manager for organizing, uploading, moving, deleting, downloading, and forwarding WhatsApp or bot-generated files.
+- Soul Persona & Long-Term Memory management with live compiled prompt preview.
+- Gemini Skills Manager (`SKILL.md` global and workspace scopes, including built-in `graphify` skill) and MCP Servers Manager.
+- Hardened non-root Docker sidecar sandbox (`agy-sandbox`) with pre-installed `@google/gemini-cli`, interactive **Gemini Terminal** tab with one-click **Connect Gemini CLI Auth** OAuth helper, and interactive **Code Graph** visualizer (`graphify-out/graph.json` + built-in scanner).
+- Zero-Exposure Credential Vault encrypted with AES-256-GCM.
 
-### Out of Scope (Non-Goals for v1)
-- Multi-user accounts, role-based access control, or multi-tenant isolation.
-- Public commercial Zello dispatch features (GPS tracking, SOS alerts, multi-channel routing).
-- Local GPU/CPU Whisper inference bundled inside the main container (kept as a future optional STT provider interface only).
-- Forwarding WhatsApp images, stickers, or videos to Zello (only text replies are converted to speech in v1).
+### Out of Scope (Non-Goals)
+- Multi-tenant SaaS user accounts or team RBAC.
+- Commercial Zello dispatch fleet features (GPS map tracking, emergency dispatch).
+- Headless browser automation (Puppeteer/Playwright/Chromium) inside runtime dependencies.
 
 ## 4. Core User Flows
 
-### Flow 1: Initial Setup via Dashboard
-1. Owner opens the dashboard URL and signs in with `ADMIN_PASSWORD`.
-2. Owner enters Zello credentials (mode: Consumer `wss://zello.io/ws` or Zello Work, endpoint, `auth_token` or issuer/private key, bot username, password, channel name) and saves.
-3. Owner opens the WhatsApp section, scans the live QR code shown on screen, and sets the target AI Agent WhatsApp number/JID.
-4. Owner selects Groq or ElevenLabs, enters the provider API key (and optional language hint), and runs a quick verification check.
-5. Owner selects Qwen Cloud (DashScope) or ElevenLabs, enters its API key, model, and voice ID, then clicks "Test TTS" to verify audio generation and optional playback to Zello.
-6. Connection strip displays live status for Zello, WhatsApp, STT, and TTS.
+### Flow 1: Initial Setup & Sandbox Auth via Dashboard
+1. Operator signs in to the dashboard using `ADMIN_PASSWORD`.
+2. Operator configures Zello credentials, STT/TTS providers (or Gemini Live), and saves with instant hot-reload.
+3. Operator pairs WhatsApp via the live QR code in the **WhatsApp** tab and adds authorized contact JIDs (or enables Self-Chat).
+4. Operator connects the sandbox bridge (`http://agy-sandbox:8787/v1/chat` in Dokploy Compose, or `http://127.0.0.1:8787/v1/chat` locally) in **Antigravity CLI**.
+5. Operator opens **Gemini Terminal**, clicks **Connect Gemini CLI Auth**, opens the detected Google OAuth link, signs in, and pastes the verification code to persist CLI auth in the sandbox volume.
 
-### Flow 2: Inbound Voice (Zello to WhatsApp AI Agent)
-1. Owner presses PTT in Zello on their personal account and speaks in the shared channel.
-2. Muse-Zello's Zello bot account receives the Opus audio stream (`on_stream_start` -> Opus packets -> `on_stream_stop`).
-3. Muse-Zello verifies the speaker is not the bot itself (and matches optional allowed Zello speaker username).
-4. Audio is transcoded to WAV/OGG (16 kHz mono) and sent to the configured Groq Whisper or ElevenLabs Scribe API.
-5. If transcription succeeds and is non-empty, Muse-Zello sends the text to the configured AI Agent JID on WhatsApp.
-6. The dashboard activity feed records the timestamp, speaker, transcript, STT latency, and delivery status.
+### Flow 2: Hands-Free Voice Interaction (Zello <-> Radio Coordinator)
+1. Operator presses PTT in Zello and speaks.
+2. Antigravity-Zello-Agent buffers Opus frames, verifies speaker allowlist and optional Voice Identity, and transcribes via STT (or streams native audio in Gemini Live mode).
+3. The Radio Coordinator processes the request using Soul persona, Long-Term Memory, installed Skills, MCP servers, or background subagents.
+4. Replies are sanitized, synthesized via TTS (or native Gemini Live audio), encoded to Opus with optional Radio FX, and streamed back to Zello in a paced FIFO queue (interruptible on user barge-in).
 
-### Flow 3: Outbound Reply (WhatsApp AI Agent to Zello)
-1. The WhatsApp AI Agent replies with a text message in the target chat.
-2. Muse-Zello receives the message via Baileys, checks that `fromMe` is false and the remote JID matches the configured AI Agent JID.
-3. Muse-Zello runs the text sanitizer (removes markdown symbols like `**`, `` ` ``, headings, and trims or summarizes URLs; splits long replies if they exceed the max chunk length).
-4. Each sanitized chunk is sent to the configured Qwen Cloud or ElevenLabs TTS API to obtain audio.
-5. Muse-Zello transcodes the TTS audio into Opus packets and streams them over the Zello Channel API WebSocket (`start_stream` -> paced Opus frames -> `stop_stream`).
-6. Owner hears the AI Agent's voice reply in Zello. The dashboard logs the reply text, TTS latency, and broadcast status.
+### Flow 3: WhatsApp Direct Coordinator Chat & File Transfer
+1. An authorized WhatsApp contact (or owner Self-Chat) sends a message or file attachment.
+2. Inbound guard verifies the sender against the strict allowlist (and anti-loop fingerprint for Self-Chat).
+3. Attached files are stored in the managed workspace and passed as context to the Radio Coordinator.
+4. Reply text is delivered only to the configured authorized target (`same_chat`, `fixed_target`, or `zello_only`), with optional Zello audio broadcast controlled by config or `/voice` and `/silent` prefixes.
+5. Files generated by the agent (`[[SEND_WA_FILE: ...]]` or `scripts/agy-whatsapp.ts`) are delivered back to the authorized WhatsApp chat and visible in **File Manager**.
 
-### Flow 4: Diagnostics and Recovery
-1. If Zello or WhatsApp disconnects, the bridge attempts automatic reconnection with exponential backoff.
-2. The dashboard shows the current state (Connected, Reconnecting, Disconnected, Error) with the exact last error message.
-3. Owner can trigger manual "Reconnect Zello", "Reconnect WhatsApp", "Reset WhatsApp Session", "Test TTS", or "Send Test Message" actions directly from the dashboard.
+### Flow 4: Codebase Mapping with `graphify` & Code Graph Tab
+1. Operator opens **Code Graph** and clicks **Scan Workspace** (or asks Gemini CLI to run the built-in `graphify` skill).
+2. The sandbox scans source modules, extracts exports and relative imports, and writes `graphify-out/graph.json`.
+3. Operator explores folder clusters, pans/zooms the SVG graph, switches to accessible List view on mobile, and clicks nodes to inspect exported symbols, incoming dependents, and outgoing imports.
 
 ## 5. Functional Requirements
 
 | ID | Requirement | Acceptance Criteria |
 |----|-------------|---------------------|
-| FR-01 | Dashboard Authentication | Unauthenticated requests to UI pages or `/api/*` (except `/api/health` and `/api/auth/login`) return 401 or redirect to login. Login sets an `HttpOnly`, `SameSite=Lax` session cookie. |
-| FR-02 | Zello API Configuration & Bridge | Dashboard saves Zello credentials encrypted in SQLite, connects to Zello Channel API over WebSocket, auto-reconnects on drop, ignores its own bot username, and optionally restricts inbound audio to an allowed Zello username. |
-| FR-03 | WhatsApp Pairing & Target Routing | Dashboard renders a live QR code (via SSE) for Baileys pairing, shows linked phone/status, lets owner configure target AI Agent phone/JID, sends transcribed text to that JID, and only triggers TTS on incoming replies from that JID. |
-| FR-04 | Groq / ElevenLabs STT Pipeline | Inbound Zello Opus packets are decoded into valid audio and transcribed via the selected Groq `whisper-large-v3-turbo` or ElevenLabs `scribe_v1` API with configurable language (`id`, `en`, `auto`). Groq also supports a prompt hint. Empty or silence-only audio is skipped without messaging WhatsApp. |
-| FR-05 | Qwen / ElevenLabs TTS Pipeline | Outbound text is sanitized (markdown stripped, URLs cleaned, chunked when long), sent to the selected Qwen Cloud (DashScope) or ElevenLabs TTS API with configurable base URL, model, and voice, then encoded to Opus and streamed to Zello sequentially via a playback queue. |
-| FR-06 | Live Telemetry & Activity Log | Dashboard displays real-time connection states (Zello, WhatsApp, STT config ready, TTS config ready) and recent bridge events (direction, text, STT/TTS latency in ms, error details) persisted in SQLite. |
-| FR-07 | Test Bench Controls | Dashboard provides working "Test STT" (upload/record short clip or verify key), "Test TTS" (type text -> hear in browser or broadcast to Zello), and "Send Test WA" controls with real pass/fail feedback. |
-| FR-08 | Runtime Hot-Reload of Config | Saving updated Zello, STT, TTS, or target JID settings in the dashboard applies immediately without restarting the Docker container. |
+| FR-01 | Authenticated Control Plane | All routes except `/api/health` and `/api/auth/login` require a valid HMAC-signed `HttpOnly`, `SameSite=Strict` session cookie. Login enforces per-IP and global rate limiting plus same-origin CSRF checks. |
+| FR-02 | Zello PTT Bridge | Connects to Consumer or Zello Work over WSS, auto-reconnects, ignores bot self-audio, enforces speaker allowlist, supports barge-in interrupt, and streams paced Opus frames. |
+| FR-03 | WhatsApp Coordinator & Isolation | Live QR pairing over SSE, strict default-deny inbound allowlist, Self-Chat anti-loop, hard outbound JID guard, configurable reply destination and Zello audio toggle, and bidirectional file transfer. |
+| FR-04 | Multi-Provider STT & Voice Identity | Supports Groq Whisper and ElevenLabs Scribe, plus local speaker identification (ONNX or MFCC), auto-capture unknown speakers, profile enrollment/merge, and owner-only command policy. |
+| FR-05 | Multi-Provider TTS & Radio FX | Supports Qwen Cloud, ElevenLabs, Google Gemini TTS, Google Gemini Live WebSocket, and Google Cloud TTS with mandatory text sanitization, chunking, sequential queue, and optional analog Radio FX. |
+| FR-06 | Antigravity / Gemini CLI & Subagents | Streams NDJSON agent responses, persists `conversationId`, tracks background subagents, supports job cancellation, and announces job completion proactively over Zello and WhatsApp. |
+| FR-07 | Interactive Sandbox Terminal & Auth | Proxies sandbox PTY lifecycle (`status`, `start`, `input`, `stop`, `clear`), detects Google OAuth URLs automatically, and supports interactive Gemini CLI login and shell commands. |
+| FR-08 | Skills, MCP & Code Graph | Full CRUD for `SKILL.md` skills (global/workspace) and MCP servers; built-in `graphify` skill; interactive Code Graph visualizer reading `graphify-out/graph.json` or running the zero-dependency workspace scanner. |
+| FR-09 | File Manager & Credential Vault | Sandboxed file manager preventing path traversal (`..`), supporting upload/move/delete/download/send-to-WhatsApp; AES-256-GCM Credential Vault broker with zero plaintext exposure in dashboard APIs. |
+| FR-10 | Monitoring & Test Bench | Real-time Dashboard oscilloscope + S-Meter, dedicated Activity Log with status filters, and live Test Bench for STT, TTS, WhatsApp, and Antigravity prompts. |
 
 ## 6. Non-Functional Requirements
 
-- **Low-Spec VPS Budget:** Total container memory usage should stay under 250 MB during normal single-user operation on a 1-2 vCPU, 1-2 GB RAM VPS.
-- **Local macOS Parity:** Must start on macOS via `npm run dev` with only Node.js 22+ and `ffmpeg` installed, without Docker.
-- **Persistence:** All configuration, logs, and WhatsApp credentials live under `DATA_DIR` (default `./data` locally, `/data` in Docker) so Dokploy redeployments preserve state.
-- **Security:** API keys and Zello secrets are encrypted at rest with AES-256-GCM using `APP_SECRET` and always returned masked to the browser.
-- **Resilience:** Sequential audio playback queue prevents overlapping TTS broadcasts on Zello. Minimum/maximum audio duration guards (for example, ignore < 0.5s noise bursts, cap inbound audio at 120s) protect against accidental hot-mic loops and API quota waste.
-- **Observability:** Structured JSON logs to stdout (visible in Dokploy container logs) plus `/api/health` returning live service readiness without leaking secrets.
-
-## 7. Milestones
-
-- **v1.0 (MVP):** Full single-container app (Dashboard + Auth + Zello WS/Opus + Groq/ElevenLabs STT + Baileys WA + Qwen/ElevenLabs TTS + SQLite + Dockerfile for Dokploy).
-- **v1.1 (Hardening):** Voice Activity / silence trimming before STT, configurable max reply length or auto-summary before TTS, log search and export.
-- **v1.2 (Optional Adapters):** External OpenWA REST/Webhook adapter option alongside built-in Baileys, plus optional fallback STT/TTS provider selection (such as local `whisper.cpp` or `edge-tts`).
+- **Low-Spec VPS Efficiency:** Main container (`antigravity-zello-agent`) targets under 250 MB RAM idle/active on a 1-2 vCPU, 1-2 GB RAM VPS.
+- **Local-First Parity:** Must run locally on macOS/Linux via `bun run dev` with `ffmpeg` and zero Docker requirement.
+- **Persistent State:** All app state resides under `DATA_DIR` (`./data` locally, `/data` in Docker); sandbox state resides in `agy_sandbox_config` and `agy_sandbox_workspace`.
+- **Security:** AES-256-GCM encryption at rest using `APP_SECRET`, masked secret previews only, zero headless browser dependencies, and hardened non-root container isolation for `agy-sandbox`.
+- **Accessibility & Multi-Theme UI:** WCAG AA verified Light (`field-paper`) and Dark (`night-desk`) themes plus DaisyUI themes, `>= 44px` mobile tap targets, full keyboard focus, and explicit loading/empty/error states.
