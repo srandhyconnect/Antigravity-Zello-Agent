@@ -556,6 +556,7 @@ export class AntigravityBridgeClient {
     config: AntigravityConfig;
     voiceSystemPrompt?: string;
     isolated?: boolean;
+    source?: 'background_job' | 'subagent';
   }): Promise<AntigravityJobInfo> {
     const url = deriveAntigravityJobsEndpoint(params.config.endpoint);
     const controller = new AbortController();
@@ -571,7 +572,8 @@ export class AntigravityBridgeClient {
           model: params.config.model.trim() || undefined,
           voiceSystemPrompt:
             (params.voiceSystemPrompt ?? params.config.voiceSystemPrompt).trim() || undefined,
-          isolated: params.isolated === true ? true : undefined
+          isolated: params.isolated === true ? true : undefined,
+          source: params.source
         })
       });
       const body = (await res.json().catch(() => ({}))) as {

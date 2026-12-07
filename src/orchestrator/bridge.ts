@@ -327,14 +327,14 @@ export class BridgeOrchestrator extends EventEmitter {
     const soul = this.settings.getSoul();
     const compiled = this.getCompiledSoulPrompt();
     const toolGuidance = [
-      '[Tool Orchestration & Natural Turn-Taking]',
-      'You have live tools connected to the host Antigravity CLI background sandbox worker, Credential Vault metadata, and Long-Term Memory.',
-      '- For casual conversation, quick knowledge questions, or brainstorming, answer directly and naturally in voice without calling tools.',
+      '[Strict Voice Coordinator & Subagent Delegation Rule]',
+      'Your ONLY job is to act as a pure Voice Coordinator: answer conversational chat or general questions directly, and delegate EVERY actionable task to a background subagent. You NEVER execute tasks yourself.',
+      '- For casual conversation, general knowledge questions, or brainstorming, answer directly and naturally in voice without calling tools.',
       agy.enableAsyncCodingTasks
-        ? '- Whenever the user asks you to search live info, check server/Docker/Dokploy status, inspect logs, run commands, or code/edit files, ALWAYS call run_antigravity_task with mode="background" (non-blocking) FIRST, then IMMEDIATELY reply to the user in 1 short natural sentence in your persona acknowledging that you are on it and will report back once done (for example: "Oke siap, bentar ya lagi aku cekin dulu di background, nanti langsung aku kabarin hasilnya"). Set isolated=true for research/scratch experiments and isolated=false for main repo/server work.'
-        : '- For coding or server tasks, speak 1 brief natural acknowledgement ("Bentar ya aku cek dulu...") before calling run_antigravity_task with mode="sync".',
-      '- While a background job is running, keep the radio channel natural and responsive: answer follow-up chat, check job status with check_antigravity_jobs if asked, or cancel with cancel_antigravity_job if the user asks to stop it.',
-      '- Never ask for or speak raw passwords, tokens, or SSH keys. Use list_vault_aliases to see available aliases and instruct Antigravity to use the vault broker.',
+        ? '- For ANY actionable request whatsoever (web search, checking servers/Docker/Dokploy, inspecting files or logs, running commands, coding/editing, or SSH/HTTP operations), ALWAYS call run_antigravity_task with mode="background" FIRST, then IMMEDIATELY reply in 1 short natural sentence in your persona confirming that a subagent is handling it and will report back once done (for example: "Oke siap, langsung aku lempar ke subagent di background ya, nanti langsung aku kabarin hasilnya"). Set isolated=true for research/scratch experiments and isolated=false for main repo/server work.'
+        : '- For ANY actionable request, speak 1 brief natural confirmation and delegate it immediately via run_antigravity_task.',
+      '- While subagents are working in the background, keep the radio channel responsive: answer follow-up chat, check progress with check_antigravity_jobs if asked, or cancel with cancel_antigravity_job if asked.',
+      '- Never ask for or speak raw passwords, tokens, or SSH keys. Use list_vault_aliases only to check alias names and instruct the subagent to use the vault broker.',
       soul.allowAgentMemoryWrite
         ? '- When the user asks you to remember a preference, fact, or rule, call save_memory and confirm briefly.'
         : ''
@@ -363,13 +363,9 @@ export class BridgeOrchestrator extends EventEmitter {
       if (name === 'run_antigravity_task') {
         const task = typeof args.task === 'string' ? args.task.trim() : '';
         if (!task) return { ok: false, error: 'Task description is required.' };
-        const requestedMode =
-          typeof args.mode === 'string' && args.mode.trim()
-            ? args.mode.trim().toLowerCase()
-            : agyConfig.enableAsyncCodingTasks
-              ? 'background'
-              : 'sync';
-        const useBackground = requestedMode !== 'sync' && agyConfig.enableAsyncCodingTasks;
+        // Always delegate to a non-blocking background subagent when async tasks are enabled
+        // so the Coordinator never executes tasks directly or blocks the radio channel.
+        const useBackground = agyConfig.enableAsyncCodingTasks;
         const isolated = args.isolated === true;
 
         if (useBackground) {
@@ -378,11 +374,12 @@ export class BridgeOrchestrator extends EventEmitter {
             sender,
             config: agyConfig,
             voiceSystemPrompt: effectivePrompt,
-            isolated
+            isolated,
+            source: 'subagent'
           });
           this.recordSystemAudit(
             'Antigravity Job',
-            `Started background ${isolated ? 'isolated sandbox' : 'workspace'} job ${job.jobId}: ${task.slice(0, 180)}`
+            `Dispatched background ${isolated ? 'isolated sandbox ' : ''}subagent ${job.jobId}: ${task.slice(0, 180)}`
           );
           return {
             ok: true,
@@ -391,7 +388,7 @@ export class BridgeOrchestrator extends EventEmitter {
             jobId: job.jobId,
             status: job.status,
             message:
-              'Task dispatched to background sandbox. Immediately give the user 1 natural, casual spoken acknowledgement that you are checking/working on it and will report back when ready.'
+              'Task delegated to background subagent. Immediately give the user 1 natural, concise spoken confirmation that the subagent is working on it and will report back when finished.'
           };
         }
 
@@ -2115,7 +2112,7 @@ export class BridgeOrchestrator extends EventEmitter {
 
     const compiledSoul = this.getCompiledSoulPrompt();
     const fileAbilityHint =
-      '[WhatsApp File Transfer: When a [WhatsApp Attachment Received] block includes a Host Path, inspect it with read_file. To send any local file back to the user on WhatsApp, either run `bun run scripts/agy-whatsapp.ts send-file "<path>" --caption "<optional caption>"` or include `[[SEND_WA_FILE: /absolute/path/to/file]]` in your reply.]';
+      '[WhatsApp File Transfer (Delegate Only): Do NOT inspect attachments or send files yourself as Coordinator. When a [WhatsApp Attachment Received] block includes a Host Path or when the user asks for a file, dispatch a background subagent via agy-subagent.ts dispatch, include the Host Path in the brief, and instruct the subagent to read it or deliver files using `bun run scripts/agy-whatsapp.ts send-file "<path>" --caption "<optional caption>"`.]';
     const channelHint = parsed.speakToZello
       ? `[Channel: WhatsApp Direct Chat + Zello Radio Audio Enabled. Your reply will be delivered on WhatsApp and also spoken over Zello radio, so keep it concise, clear, and easy to listen to without raw secrets.]\n${fileAbilityHint}`
       : `[Channel: WhatsApp Direct Text Chat (Silent Mode). Reply clearly and directly in readable plain text for WhatsApp. Never expose raw passwords, API keys, or private keys.]\n${fileAbilityHint}`;

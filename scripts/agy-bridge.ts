@@ -48,11 +48,18 @@ const AGY_JOB_TIMEOUT_MS =
 const AGY_BRIDGE_SELF_URL = `http://${HOST === '0.0.0.0' ? '127.0.0.1' : HOST}:${PORT}`;
 const AGY_SKIP_PERMISSIONS = process.env.AGY_SKIP_PERMISSIONS !== 'false';
 const AGY_PREWARM = process.env.AGY_PREWARM !== 'false';
+const AGY_COORDINATOR_STRICT = process.env.AGY_COORDINATOR_STRICT !== 'false';
 
 const AGENT_BASE_URL = (process.env.AGENT_BASE_URL || process.env.MUSE_ZELLO_URL || '').trim().replace(/\/+$/, '');
 const BRIDGE_SCRIPTS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SUBAGENT_SCRIPT_PATH = path.join(BRIDGE_SCRIPTS_DIR, 'agy-subagent.ts');
+const COORDINATOR_GUARD_SCRIPT_PATH = path.join(BRIDGE_SCRIPTS_DIR, 'agy-coordinator-guard.ts');
 const VAULT_SCRIPT_PATH = path.join(BRIDGE_SCRIPTS_DIR, 'agy-vault.ts');
+const WHATSAPP_SCRIPT_PATH = path.join(BRIDGE_SCRIPTS_DIR, 'agy-whatsapp.ts');
+const AGY_HOOKS_CONFIG_PATH =
+  (process.env.AGY_HOOKS_CONFIG_PATH || '').trim() ||
+  path.join(os.homedir(), '.gemini', 'config', 'hooks.json');
+const COORDINATOR_GUARD_HOOK_KEY = 'antigravity-zello-coordinator-guard';
 const AGY_MCP_CONFIG_PATH =
   (process.env.AGY_MCP_CONFIG_PATH || '').trim() ||
   path.join(os.homedir(), '.gemini', 'config', 'mcp_config.json');
@@ -76,6 +83,65 @@ function timingSafeMatch(candidate: string, expected: string): boolean {
   const a = crypto.createHash('sha256').update(candidate, 'utf8').digest();
   const b = crypto.createHash('sha256').update(expected, 'utf8').digest();
   return crypto.timingSafeEqual(a, b);
+}
+
+/**
+ * Ensures the Antigravity CLI PreToolUse hook is registered in ~/.gemini/config/hooks.json
+ * so that ONLY sessions with AGY_ROLE=coordinator are hard-restricted to answering and
+ * dispatching background subagents via agy-subagent.ts. Normal CLI sessions and background
+ * subagents (AGY_ROLE=subagent) short-circuit to allow in ~2ms via shell check.
+ */
+function ensureCoordinatorGuardHook(): void {
+  try {
+    const dir = path.dirname(AGY_HOOKS_CONFIG_PATH);
+    fs.mkdirSync(dir, { recursive: true });
+    let existing: Record<string, unknown> = {};
+    if (fs.existsSync(AGY_HOOKS_CONFIG_PATH)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(AGY_HOOKS_CONFIG_PATH, 'utf8'));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          existing = parsed as Record<string, unknown>;
+        }
+      } catch {
+        // Preserve backup if malformed rather than losing user config
+        fs.copyFileSync(AGY_HOOKS_CONFIG_PATH, `${AGY_HOOKS_CONFIG_PATH}.bak`);
+        existing = {};
+      }
+    }
+
+    const escapedGuardPath = COORDINATOR_GUARD_SCRIPT_PATH.replace(/"/g, '\\"');
+    const guardCmd = `[ "$AGY_ROLE" != "coordinator" ] && printf '{"decision":"allow"}\\n' && exit 0; exec bun run "${escapedGuardPath}"`;
+
+    existing[COORDINATOR_GUARD_HOOK_KEY] = {
+      enabled: AGY_COORDINATOR_STRICT,
+      PreToolUse: [
+        {
+          matcher: '*',
+          hooks: [
+            {
+              type: 'command',
+              command: guardCmd,
+              timeout: 10
+            }
+          ]
+        }
+      ]
+    };
+
+    const nextJson = `${JSON.stringify(existing, null, 2)}\n`;
+    const prevJson = fs.existsSync(AGY_HOOKS_CONFIG_PATH)
+      ? fs.readFileSync(AGY_HOOKS_CONFIG_PATH, 'utf8')
+      : '';
+    if (nextJson !== prevJson) {
+      fs.writeFileSync(AGY_HOOKS_CONFIG_PATH, nextJson, 'utf8');
+    }
+  } catch (err) {
+    console.warn(
+      `[agy-bridge] Non-fatal warning: unable to install coordinator PreToolUse guard hook at ${AGY_HOOKS_CONFIG_PATH}: ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    );
+  }
 }
 
 interface TurnCallbacks {
@@ -203,11 +269,16 @@ class PersistentAgySession {
     this.stdoutBuffer = '';
     this.stderrTail = '';
 
+    ensureCoordinatorGuardHook();
+
     const child = spawn(AGY_BIN, args, {
       cwd: AGY_WORKSPACE,
       stdio: ['pipe', 'pipe', 'pipe'],
       env: {
         ...process.env,
+        AGY_ROLE: 'coordinator',
+        AGY_COORDINATOR_STRICT: AGY_COORDINATOR_STRICT ? 'true' : 'false',
+        AGY_SUBAGENT_SCRIPT: SUBAGENT_SCRIPT_PATH,
         AGY_BRIDGE_URL: AGY_BRIDGE_SELF_URL,
         AGENT_BASE_URL: AGENT_BASE_URL || 'http://127.0.0.1:3000',
         MUSE_ZELLO_URL: AGENT_BASE_URL || 'http://127.0.0.1:3000',
@@ -467,20 +538,20 @@ class PersistentAgySession {
       }
       promptSections.push(
         [
-          '[Radio Coordinator Rule]',
-          'Your ONLY role on Zello is to act as a fast, always-free Radio Coordinator who talks with the user and dispatches heavier work to non-blocking background subagents.',
-          '- For casual conversation, quick questions, or status checks, answer directly and briefly.',
-          '- For ANY coding edit, file build, install, multi-step SSH/server task, research, or long-running work: NEVER execute it yourself AND NEVER call `invoke_subagent` (because `invoke_subagent` blocks this stream-json turn and locks the radio channel as Busy until the subagent finishes).',
+          '[Strict Radio Coordinator Rule]',
+          'Your ONLY role is a pure Coordinator who talks with the user and dispatches EVERY task to non-blocking background subagents. You MUST NEVER execute any task yourself, no matter how small or quick.',
+          '- Answer directly (without any tool calls) ONLY for casual conversation, general knowledge questions, brainstorming, or explaining results already present in `[Completed Subagent Reports Since Last Turn]`.',
+          '- For ANY actionable task whatsoever — including reading/editing/writing files, listing directories, git/docker/server checks, SSH, HTTP requests, web searches, inspecting attachments, sending files, running builds/tests, or vault lookups: NEVER do it yourself, NEVER call `read_file`/`edit_file`/`write_file`/`search_web`/`invoke_subagent`/`swarm`/`run_workflow`/MCP tools, and NEVER run arbitrary shell commands. The Coordinator Guard hard-blocks all non-subagent tools.',
           '- Instead, IMMEDIATELY dispatch a non-blocking background subagent using `run_command` with:',
           `  \`bun run ${SUBAGENT_SCRIPT_PATH} dispatch --stdin <<'EOF'\` followed by a complete, self-contained task brief and \`EOF\`.`,
-          '- Include all necessary context, target paths, rules, and vault instructions in that brief because the background subagent starts in a fresh session.',
-          '- As soon as `agy-subagent.ts dispatch` returns a `jobId`, immediately give the user 1 to 2 short natural spoken sentences confirming the subagent is working in the background and end your turn right away so you stay Warm Ready for the next voice message.',
+          '- Include all necessary context, target paths, attachment Host Paths, rules, and vault instructions in that brief because the background subagent starts in a fresh session.',
+          '- As soon as `agy-subagent.ts dispatch` returns a `jobId`, immediately give the user 1 to 2 short natural spoken sentences confirming the task has been handed to a subagent and end your turn right away so the channel stays instantly free.',
           `- To inspect or stop running subagents when the user asks, run \`bun run ${SUBAGENT_SCRIPT_PATH} list\`, \`bun run ${SUBAGENT_SCRIPT_PATH} status <jobId>\`, or \`bun run ${SUBAGENT_SCRIPT_PATH} cancel <jobId>\`.`,
-          '- When a background subagent finishes or fails, the bridge announces the summary automatically over Zello and attaches the report to your next turn context.'
+          '- When a background subagent finishes or fails, the bridge announces the summary automatically and attaches the report to your next turn context.'
         ].join('\n')
       );
       promptSections.push(
-        `[Vault Broker Rule]\nNever ask for or print raw passwords. If a task needs credentials, discover aliases with \`bun run ${VAULT_SCRIPT_PATH} list\` and execute via \`bun run ${VAULT_SCRIPT_PATH} ssh|http|exec <alias> ...\`.`
+        `[Vault Broker Rule (Delegate Only)]\nNever ask for, print, or execute credential commands yourself. Whenever a task needs SSH, API keys, or vault credentials, include in the subagent dispatch brief that the subagent should discover aliases with \`bun run ${VAULT_SCRIPT_PATH} list\` and execute via \`bun run ${VAULT_SCRIPT_PATH} ssh|http|exec <alias> ...\`.`
       );
       this.injectedPromptKey = promptKey;
     }
@@ -884,7 +955,7 @@ function startBackgroundJob(params: {
     promptSections.push(`[Voice Bridge Instructions]\n${effectiveVoicePrompt}`);
   }
   promptSections.push(
-    `[Vault Broker Rule]\nNever ask for or print raw passwords. If a task needs credentials, discover aliases with \`bun run ${VAULT_SCRIPT_PATH} list\` and execute via \`bun run ${VAULT_SCRIPT_PATH} ssh|http|exec <alias> ...\`.`
+    `[Vault Broker & File Delivery Rules]\nNever ask for or print raw passwords. If a task needs credentials, discover aliases with \`bun run ${VAULT_SCRIPT_PATH} list\` and execute via \`bun run ${VAULT_SCRIPT_PATH} ssh|http|exec <alias> ...\`. To send a local file back to the user on WhatsApp, run \`bun run ${WHATSAPP_SCRIPT_PATH} send-file "<path>" --caption "<optional caption>"\`.`
   );
   promptSections.push(
     `[Background ${jobSource === 'subagent' ? 'Subagent' : 'Sandbox'} Task from ${params.sender || 'operator'}]\n${params.task.trim()}\n\nExecute this task thoroughly on your own. Finish with a clear, natural, spoken-friendly 2-3 sentence summary (plain TTS text, no markdown or bullet lists) so it sounds great when announced automatically over Zello radio.`
@@ -896,6 +967,7 @@ function startBackgroundJob(params: {
     stdio: ['ignore', 'pipe', 'pipe'],
     env: {
       ...process.env,
+      AGY_ROLE: 'subagent',
       AGY_BRIDGE_URL: AGY_BRIDGE_SELF_URL,
       AGENT_BASE_URL: AGENT_BASE_URL || 'http://127.0.0.1:3000',
       MUSE_ZELLO_URL: AGENT_BASE_URL || 'http://127.0.0.1:3000',
@@ -1196,7 +1268,7 @@ function persistIncomingAttachments(attachments: IncomingBridgeAttachment[] | un
 
   if (lines.length === 1) return '';
   lines.push(
-    'You can inspect this file directly using read_file on the Host Path above (supports text, code, PDF, images, audio, and video).'
+    'Do NOT inspect this file yourself as Coordinator. Include the Host Path above inside your background subagent dispatch brief so the subagent reads and processes it (supports text, code, PDF, images, audio, and video).'
   );
   return lines.join('\n');
 }
@@ -2830,9 +2902,10 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) {
 }
 
 server.listen(PORT, HOST, () => {
+  ensureCoordinatorGuardHook();
   console.log(`[agy-bridge] Persistent stream-json bridge listening on http://${HOST}:${PORT}`);
   console.log(
-    `[agy-bridge] Binary: ${AGY_BIN} | Workspace: ${AGY_WORKSPACE} | Prewarm: ${AGY_PREWARM}`
+    `[agy-bridge] Binary: ${AGY_BIN} | Workspace: ${AGY_WORKSPACE} | Prewarm: ${AGY_PREWARM} | StrictCoordinator: ${AGY_COORDINATOR_STRICT}`
   );
   if (AGY_PREWARM) {
     activeQueue = activeQueue

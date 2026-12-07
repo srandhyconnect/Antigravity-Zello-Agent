@@ -129,22 +129,22 @@ function buildToolDeclarations(opts: {
     {
       name: 'run_antigravity_task',
       description: opts.enableAsyncCodingTasks
-        ? 'Delegate web search, coding, repository edits, git checks, unit tests, Dokploy/Docker inspection, or SSH/HTTP credential-vault operations to the host Antigravity CLI sandbox worker. Prefer mode="background" (default) so you immediately respond naturally to the user in voice while the background sandbox works and reports back automatically when finished. Use mode="sync" only when the user explicitly wants to wait on the line for a tiny instant check.'
-        : 'Delegate web search, coding, repository edits, git checks, unit tests, Dokploy/Docker inspection, or SSH/HTTP credential-vault operations to the host Antigravity CLI agent.',
+        ? 'Dispatch ANY actionable task (web search, reading/editing files, coding, git/Docker/Dokploy checks, server/SSH operations, builds, tests, or vault queries) to a non-blocking background subagent. As Coordinator you NEVER execute tasks yourself: always dispatch immediately with mode="background", then give 1 short natural voice confirmation that a subagent is handling it and will report back automatically.'
+        : 'Dispatch ANY actionable task (web search, coding, file edits, git/Docker/Dokploy checks, or SSH/HTTP operations) to a subagent worker.',
       parameters: {
         type: 'OBJECT',
         properties: {
           task: {
             type: 'STRING',
-            description: 'Clear, specific instruction for the Antigravity CLI coding/ops/research agent.'
+            description: 'Complete, self-contained instruction brief for the background subagent.'
           },
           mode: {
             type: 'STRING',
-            description: 'Execution mode: "background" (recommended default: run asynchronously in background sandbox and auto-announce when done) or "sync" (block and wait).'
+            description: 'Always use "background" so the coordinator stays instantly free while the subagent works and auto-announces completion.'
           },
           isolated: {
             type: 'BOOLEAN',
-            description: 'Set true to run the background job inside an isolated temporary sandbox folder (for research, experiments, or scratch scripts); leave false to work in the main project workspace.'
+            description: 'Set true to run the background subagent inside an isolated temporary sandbox folder (for research, experiments, or scratch scripts); leave false to work in the main project workspace.'
           }
         },
         required: ['task']

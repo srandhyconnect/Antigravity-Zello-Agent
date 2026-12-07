@@ -22,7 +22,7 @@ RUN (id -u 1000 >/dev/null 2>&1 && userdel -r "$(id -nu 1000)" || true) \
 
 WORKDIR /opt/agy-bridge
 
-COPY scripts/agy-bridge.ts scripts/agy-subagent.ts scripts/agy-vault.ts scripts/agy-whatsapp.ts ./scripts/
+COPY scripts/agy-bridge.ts scripts/agy-subagent.ts scripts/agy-coordinator-guard.ts scripts/agy-vault.ts scripts/agy-whatsapp.ts ./scripts/
 COPY src/graph/scanner.ts ./src/graph/scanner.ts
 COPY src/shared/types.ts ./src/shared/types.ts
 COPY .agents/skills/graphify/SKILL.md ./builtin-skills/graphify/SKILL.md

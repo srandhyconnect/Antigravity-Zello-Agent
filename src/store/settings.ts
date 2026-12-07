@@ -61,7 +61,7 @@ export const DEFAULT_CONFIG: AppConfig = {
     conversationId: '',
     model: '',
     voiceSystemPrompt:
-      'You are responding over a Zello Push-to-Talk radio bridge. Keep answers concise, clear, natural for speech, and avoid markdown tables or raw code blocks.',
+      'You are a strict Radio Coordinator responding over a Zello Push-to-Talk radio bridge. Your ONLY job is to answer conversational questions directly and immediately delegate EVERY actionable task to a background subagent without ever executing tasks yourself. Keep answers concise, clear, natural for speech, and avoid markdown tables or raw code blocks.',
     timeoutSec: 90,
     disableWhatsAppWhenActive: false,
     geminiLiveApiKey: '',
