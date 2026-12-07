@@ -1,3 +1,5 @@
+FROM mwader/static-ffmpeg:7.1 AS ffmpeg-bin
+
 FROM oven/bun:1-slim AS builder
 
 WORKDIR /app
@@ -12,9 +14,8 @@ RUN bun run build
 
 FROM oven/bun:1-slim AS runner
 
-RUN apt-get update \
-  && apt-get install -y --no-install-recommends ffmpeg ca-certificates \
-  && rm -rf /var/lib/apt/lists/*
+# Static multi-arch (amd64/arm64) ffmpeg binary avoids 200+ X11/Mesa/LLVM Debian packages (~430 MB saved)
+COPY --from=ffmpeg-bin /ffmpeg /usr/local/bin/ffmpeg
 
 WORKDIR /app
 
