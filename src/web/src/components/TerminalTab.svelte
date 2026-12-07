@@ -413,9 +413,11 @@
     const term = new XTerm({
       cursorBlink: true,
       cursorStyle: 'bar',
+      customGlyphs: true,
+      scrollOnUserInput: true,
       fontFamily: "'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace",
-      fontSize: 13,
-      lineHeight: 1.35,
+      fontSize: 13.5,
+      lineHeight: 1.05,
       scrollback: 3000,
       convertEol: false,
       theme: {
@@ -885,7 +887,7 @@
 
   .xterm-frame {
     background: #0d1117;
-    padding: 10px 12px;
+    padding: 12px 14px;
     cursor: text;
     width: 100%;
     overflow: hidden;
@@ -893,12 +895,12 @@
 
   .xterm-host {
     width: 100%;
-    height: 460px;
+    height: 520px;
   }
 
   @media (min-width: 1280px) {
     .xterm-host {
-      height: 540px;
+      height: 600px;
     }
   }
 
