@@ -1,0 +1,59 @@
+services:
+  antigravity-zello-agent:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: ${PORT:-3000}
+      HOST: 0.0.0.0
+      DATA_DIR: /data
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-change-this-strong-password}
+      APP_SECRET: ${APP_SECRET:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      WASA_DEBUG: ${WASA_DEBUG:-false}
+    expose:
+      - "3000"
+    volumes:
+      - antigravity_zello_data:/data
+    networks:
+      - agy_internal
+
+  agy-sandbox:
+    build:
+      context: .
+      dockerfile: Dockerfile.sandbox
+    restart: unless-stopped
+    user: "1000:1000"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 1024m
+    environment:
+      AGY_BRIDGE_HOST: 0.0.0.0
+      AGY_BRIDGE_PORT: 8787
+      AGY_BRIDGE_SECRET: ${AGY_BRIDGE_SECRET:-change-this-bridge-secret-min-16-chars}
+      AGY_BIN: ${AGY_BIN:-gemini}
+      AGY_WORKSPACE: /workspace
+      AGY_PREWARM: ${AGY_PREWARM:-false}
+      AGENT_BASE_URL: http://antigravity-zello-agent:3000
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    expose:
+      - "8787"
+    volumes:
+      - agy_sandbox_config:/home/agent/.gemini
+      - agy_sandbox_workspace:/workspace
+    networks:
+      - agy_internal
+
+networks:
+  agy_internal:
+    driver: bridge
+
+volumes:
+  antigravity_zello_data:
+  agy_sandbox_config:
+  agy_sandbox_workspace:

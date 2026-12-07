@@ -1,0 +1,48 @@
+FROM oven/bun:1-slim
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    git \
+    nodejs \
+    npm \
+    openssh-client \
+    python3 \
+    util-linux \
+  && npm install -g @google/gemini-cli \
+  && npm cache clean --force \
+  && rm -rf /var/lib/apt/lists/*
+
+# Create non-root sandbox user
+RUN groupadd -g 1000 agent \
+  && useradd -m -u 1000 -g 1000 -s /bin/bash agent
+
+WORKDIR /opt/agy-bridge
+
+COPY scripts/agy-bridge.ts scripts/agy-vault.ts scripts/agy-whatsapp.ts ./scripts/
+COPY src/graph/scanner.ts ./src/graph/scanner.ts
+COPY src/shared/types.ts ./src/shared/types.ts
+COPY .agents/skills/graphify/SKILL.md ./builtin-skills/graphify/SKILL.md
+
+RUN mkdir -p /workspace /home/agent/.gemini/config/skills \
+  && chown -R agent:agent /opt/agy-bridge /workspace /home/agent
+
+USER agent
+WORKDIR /workspace
+
+ENV HOME=/home/agent
+ENV AGY_BRIDGE_HOST=0.0.0.0
+ENV AGY_BRIDGE_PORT=8787
+ENV AGY_WORKSPACE=/workspace
+ENV AGY_BIN=gemini
+ENV AGY_PREWARM=false
+ENV AGENT_BASE_URL=http://antigravity-zello-agent:3000
+
+EXPOSE 8787
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD bun -e "fetch('http://127.0.0.1:8787/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+
+# Ensure built-in graphify skill exists inside persistent volume before starting bridge
+CMD ["sh", "-c", "mkdir -p /home/agent/.gemini/config/skills/graphify && [ -f /home/agent/.gemini/config/skills/graphify/SKILL.md ] || cp /opt/agy-bridge/builtin-skills/graphify/SKILL.md /home/agent/.gemini/config/skills/graphify/SKILL.md; exec bun run /opt/agy-bridge/scripts/agy-bridge.ts"]

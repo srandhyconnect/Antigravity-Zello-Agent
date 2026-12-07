@@ -1,0 +1,41 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+.vite/
+coverage/
+
+# Persistent runtime data (SQLite DB, WhatsApp Baileys auth, WASA secrets)
+data/
+graphify-out/
+wa-auth/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# Environment & secrets (keep .env.example tracked)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+zello.md
+
+# Logs & temporary files
+*.log
+npm-debug.log*
+bun-debug.log*
+tmp/
+*.tmp
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
