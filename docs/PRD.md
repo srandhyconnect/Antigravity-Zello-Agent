@@ -24,9 +24,10 @@ Operating an AI coding and automation agent while mobile or multitasking require
 - Password-protected web operator console with live SSE telemetry, RX/TX radio transmission oscilloscope, and dedicated Activity Log tab.
 - Zello Channel API bridge (Consumer and Zello Work) with paced Opus streaming, barge-in interruption, and optional analog Radio FX.
 - Speech-to-Text (Groq Whisper `whisper-large-v3-turbo`, ElevenLabs Scribe) and speaker Voice Identity (ONNX / Acoustic MFCC matching, auto-capture unknown speakers, owner-only command guard).
-- Text-to-Speech (Qwen Cloud DashScope, ElevenLabs, Google Gemini TTS, Google Gemini Live WebSocket, Google Cloud TTS) with text sanitization and chunking.
+- Text-to-Speech (Microsoft Edge Free Neural TTS, Qwen Cloud DashScope, ElevenLabs, Google Gemini TTS, Google Gemini Live WebSocket, Google Cloud TTS) with text sanitization and chunking.
 - Antigravity / Gemini CLI bridge + Gemini Live native audio mode + background subagents with proactive radio completion announcements.
 - WhatsApp Direct Radio Coordinator (Baileys QR pairing, strict default-deny inbound allowlist, Self-Chat support with anti-loop fingerprinting, hard outbound JID guard, reply routing `same_chat` / `fixed_target` / `zello_only`, toggleable Zello audio playback with `/voice` and `/silent` overrides, and bidirectional file transfer).
+- Telegram Bot Bridge & Routing (`@BotFather` long-polling, AES-256-GCM encrypted bot token, strict default-deny inbound/outbound Chat ID allowlist with 1-click Recent Chats discovery, incoming voice note STT transcription, Zello transcript mirroring, background job notifications, and file transfers).
 - Sandboxed File Manager for organizing, uploading, moving, deleting, downloading, and forwarding WhatsApp or bot-generated files.
 - Soul Persona & Long-Term Memory management with live compiled prompt preview.
 - Gemini Skills Manager (`SKILL.md` global and workspace scopes, including built-in `graphify` skill) and MCP Servers Manager.
@@ -73,7 +74,7 @@ Operating an AI coding and automation agent while mobile or multitasking require
 | FR-02 | Zello PTT Bridge | Connects to Consumer or Zello Work over WSS, auto-reconnects, ignores bot self-audio, enforces speaker allowlist, supports barge-in interrupt, and streams paced Opus frames. |
 | FR-03 | WhatsApp Coordinator & Isolation | Live QR pairing over SSE, strict default-deny inbound allowlist, Self-Chat anti-loop, hard outbound JID guard, configurable reply destination and Zello audio toggle, and bidirectional file transfer. |
 | FR-04 | Multi-Provider STT & Voice Identity | Supports Groq Whisper and ElevenLabs Scribe, plus local speaker identification (ONNX or MFCC), auto-capture unknown speakers, profile enrollment/merge, and owner-only command policy. |
-| FR-05 | Multi-Provider TTS & Radio FX | Supports Qwen Cloud, ElevenLabs, Google Gemini TTS, Google Gemini Live WebSocket, and Google Cloud TTS with mandatory text sanitization, chunking, sequential queue, and optional analog Radio FX. |
+| FR-05 | Multi-Provider TTS & Radio FX | Supports Microsoft Edge Free Neural TTS (no API key), Qwen Cloud, ElevenLabs, Google Gemini TTS, Google Gemini Live WebSocket, and Google Cloud TTS with mandatory text sanitization, chunking, sequential queue, and optional analog Radio FX. |
 | FR-06 | Antigravity / Gemini CLI & Subagents | Streams NDJSON agent responses, persists `conversationId`, tracks background subagents, supports job cancellation, and announces job completion proactively over Zello and WhatsApp. |
 | FR-07 | Interactive Sandbox Terminal & Auth | Proxies sandbox PTY lifecycle (`status`, `start`, `input`, `stop`, `clear`), detects Google OAuth URLs automatically, and supports interactive Gemini CLI login and shell commands. |
 | FR-08 | Skills, MCP & Code Graph | Full CRUD for `SKILL.md` skills (global/workspace) and MCP servers; built-in `graphify` skill; interactive Code Graph visualizer reading `graphify-out/graph.json` or running the zero-dependency workspace scanner. |

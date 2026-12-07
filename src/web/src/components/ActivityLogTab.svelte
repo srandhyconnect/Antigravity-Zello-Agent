@@ -31,16 +31,20 @@
     logs.filter(
       (e) =>
         e.direction === 'zello_to_wa' ||
+        e.direction === 'zello_to_tg' ||
         e.direction === 'zello_to_agy' ||
-        e.direction === 'wa_to_agy'
+        e.direction === 'wa_to_agy' ||
+        e.direction === 'tg_to_agy'
     ).length
   );
   const txCount = $derived(
     logs.filter(
       (e) =>
         e.direction === 'wa_to_zello' ||
+        e.direction === 'tg_to_zello' ||
         e.direction === 'agy_to_zello' ||
-        e.direction === 'agy_to_wa'
+        e.direction === 'agy_to_wa' ||
+        e.direction === 'agy_to_tg'
     ).length
   );
   const systemCount = $derived(logs.filter((e) => e.direction === 'system').length);
@@ -53,16 +57,20 @@
       if (
         filter === 'rx' &&
         entry.direction !== 'zello_to_wa' &&
+        entry.direction !== 'zello_to_tg' &&
         entry.direction !== 'zello_to_agy' &&
-        entry.direction !== 'wa_to_agy'
+        entry.direction !== 'wa_to_agy' &&
+        entry.direction !== 'tg_to_agy'
       ) {
         return false;
       }
       if (
         filter === 'tx' &&
         entry.direction !== 'wa_to_zello' &&
+        entry.direction !== 'tg_to_zello' &&
         entry.direction !== 'agy_to_zello' &&
-        entry.direction !== 'agy_to_wa'
+        entry.direction !== 'agy_to_wa' &&
+        entry.direction !== 'agy_to_tg'
       ) {
         return false;
       }
@@ -90,10 +98,14 @@
   function directionBadge(direction: ActivityLogEntry['direction']): { label: string; cls: string } {
     if (direction === 'zello_to_wa') return { label: 'RX Zello -> WA', cls: 'tag-ok' };
     if (direction === 'wa_to_zello') return { label: 'TX WA -> Zello', cls: 'tag-tx' };
+    if (direction === 'zello_to_tg') return { label: 'RX Zello -> TG', cls: 'tag-ok' };
+    if (direction === 'tg_to_zello') return { label: 'TX TG -> Zello', cls: 'tag-tx' };
     if (direction === 'zello_to_agy') return { label: 'RX Zello -> AGY', cls: 'tag-ok' };
     if (direction === 'agy_to_zello') return { label: 'TX AGY -> Zello', cls: 'tag-tx' };
     if (direction === 'wa_to_agy') return { label: 'RX WA -> AGY', cls: 'tag-ok' };
     if (direction === 'agy_to_wa') return { label: 'TX AGY -> WA', cls: 'tag-tx' };
+    if (direction === 'tg_to_agy') return { label: 'RX TG -> AGY', cls: 'tag-ok' };
+    if (direction === 'agy_to_tg') return { label: 'TX AGY -> TG', cls: 'tag-tx' };
     return { label: 'System', cls: '' };
   }
 </script>
@@ -231,9 +243,9 @@
         <li class="log-entry" class:log-entry-error={entry.status === 'error'}>
           <div class="log-entry-head">
             <span class={`tag mono ${entry.status === 'error' ? 'tag-err' : badge.cls}`}>
-              {#if entry.direction === 'zello_to_wa' || entry.direction === 'zello_to_agy' || entry.direction === 'wa_to_agy'}
+              {#if entry.direction === 'zello_to_wa' || entry.direction === 'zello_to_tg' || entry.direction === 'zello_to_agy' || entry.direction === 'wa_to_agy' || entry.direction === 'tg_to_agy'}
                 <ArrowDownLeft size={12} />
-              {:else if entry.direction === 'wa_to_zello' || entry.direction === 'agy_to_zello' || entry.direction === 'agy_to_wa'}
+              {:else if entry.direction === 'wa_to_zello' || entry.direction === 'tg_to_zello' || entry.direction === 'agy_to_zello' || entry.direction === 'agy_to_wa' || entry.direction === 'agy_to_tg'}
                 <ArrowUpRight size={12} />
               {:else}
                 <Terminal size={12} />

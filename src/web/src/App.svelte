@@ -24,6 +24,7 @@
     Plug,
     Radio,
     RefreshCw,
+    Send,
     ShieldCheck,
     Sun,
     Terminal,
@@ -49,6 +50,7 @@
   import StatusStrip from './components/StatusStrip.svelte';
   import SubagentsTab from './components/SubagentsTab.svelte';
   import SttTab from './components/SttTab.svelte';
+  import TelegramTab from './components/TelegramTab.svelte';
   import TerminalTab from './components/TerminalTab.svelte';
   import TestBenchTab from './components/TestBenchTab.svelte';
   import TtsTab from './components/TtsTab.svelte';
@@ -77,6 +79,7 @@
     | 'mcp'
     | 'soul'
     | 'whatsapp'
+    | 'telegram'
     | 'stt'
     | 'tts'
     | 'files'
@@ -112,7 +115,8 @@
       label: 'Channels & Routing',
       items: [
         { id: 'zello', group: 'channels', label: 'Zello Channel', subtitle: 'Push-to-Talk WebSocket bridge' },
-        { id: 'whatsapp', group: 'channels', label: 'WhatsApp', subtitle: 'Direct Radio Coordinator chat and contact allowlist' }
+        { id: 'whatsapp', group: 'channels', label: 'WhatsApp', subtitle: 'Direct Radio Coordinator chat and contact allowlist' },
+        { id: 'telegram', group: 'channels', label: 'Telegram Bot', subtitle: 'Bot API routing, chat allowlist, and Zello bridge' }
       ]
     },
     {
@@ -231,6 +235,7 @@
     if (tab === 'zello') return snapshot.zello.state;
     if (tab === 'antigravity') return snapshot.antigravity.state;
     if (tab === 'whatsapp') return snapshot.whatsapp.state;
+    if (tab === 'telegram') return snapshot.telegram.state;
     if (tab === 'stt') return snapshot.stt.state;
     if (tab === 'tts') return snapshot.tts.state;
     return null;
@@ -417,6 +422,8 @@
     <BookUser {size} />
   {:else if id === 'whatsapp'}
     <MessageSquare {size} />
+  {:else if id === 'telegram'}
+    <Send {size} />
   {:else if id === 'stt'}
     <Mic {size} />
   {:else if id === 'tts'}
@@ -692,6 +699,7 @@
               {ffmpegAvailable}
               {activeTab}
               antigravityEnabled={Boolean(config?.antigravity.enabled)}
+              telegramEnabled={Boolean(config?.telegram.enabled)}
               onSelectTab={(tab) => selectTab(tab)}
             />
           {/if}
@@ -766,6 +774,13 @@
                   config={config.whatsapp}
                   status={snapshot?.whatsapp ?? null}
                   pausedByAntigravity={config.antigravity.enabled && config.antigravity.disableWhatsAppWhenActive}
+                  onSaved={(next) => (config = next)}
+                  onSnapshot={(snap) => (snapshot = snap)}
+                />
+              {:else if activeTab === 'telegram'}
+                <TelegramTab
+                  config={config.telegram}
+                  status={snapshot?.telegram ?? null}
                   onSaved={(next) => (config = next)}
                   onSnapshot={(snap) => (snapshot = snap)}
                 />

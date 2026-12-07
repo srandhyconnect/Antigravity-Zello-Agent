@@ -64,7 +64,7 @@ Use Groq API (`whisper-large-v3-turbo`) as default STT behind an `SttProvider` i
 AI replies often include markdown formatting, code fences, and long URLs that sound unnatural when read aloud over Push-to-Talk radio.
 
 ### Decision
-Support Qwen Cloud (DashScope) as default TTS alongside ElevenLabs, Google Gemini TTS, Google Gemini Live WebSocket, and Google Cloud TTS, always preceded by deterministic text sanitization and sentence chunking (`src/audio/sanitizer.ts`) and optional analog Radio FX (`src/audio/radio-fx.ts`).
+Support Qwen Cloud (DashScope) as default TTS alongside Microsoft Edge Free Neural TTS (zero-key WebSocket synthesis with automatic clock-skew handling), ElevenLabs, Google Gemini TTS, Google Gemini Live WebSocket, and Google Cloud TTS, always preceded by deterministic text sanitization and sentence chunking (`src/audio/sanitizer.ts`) and optional analog Radio FX (`src/audio/radio-fx.ts`).
 
 ### Consequences
 - **Positive:** Natural spoken output over Zello with low VPS compute and flexible provider choice.

@@ -14,6 +14,7 @@ import type {
   McpServerCreateInput,
   McpServerListResponse,
   MemoryCategory,
+  TelegramRecentChat,
   TerminalSessionMode,
   TerminalStatusSnapshot,
   VaultCategory,
@@ -87,6 +88,11 @@ export const api = {
     }),
   saveWhatsApp: (payload: Record<string, unknown>) =>
     requestJson<MaskedAppConfig>('/api/config/whatsapp', {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    }),
+  saveTelegram: (payload: Record<string, unknown>) =>
+    requestJson<MaskedAppConfig>('/api/config/telegram', {
       method: 'PUT',
       body: JSON.stringify(payload)
     }),
@@ -310,6 +316,12 @@ export const api = {
     requestJson<BridgeSnapshot>('/api/whatsapp/reconnect', { method: 'POST', body: '{}' }),
   resetWhatsApp: () =>
     requestJson<BridgeSnapshot>('/api/whatsapp/reset', { method: 'POST', body: '{}' }),
+  reconnectTelegram: () =>
+    requestJson<BridgeSnapshot>('/api/telegram/reconnect', { method: 'POST', body: '{}' }),
+  disconnectTelegram: () =>
+    requestJson<BridgeSnapshot>('/api/telegram/disconnect', { method: 'POST', body: '{}' }),
+  listTelegramChats: () =>
+    requestJson<{ items: TelegramRecentChat[] }>('/api/telegram/chats'),
   searchWhatsAppContacts: (q = '') =>
     requestJson<{ items: WhatsAppContact[] }>(
       `/api/whatsapp/contacts?limit=50&q=${encodeURIComponent(q)}`
@@ -340,6 +352,11 @@ export const api = {
     }),
   testWhatsApp: (text: string) =>
     requestJson<{ messageId: string; targetJid: string }>('/api/test/whatsapp', {
+      method: 'POST',
+      body: JSON.stringify({ text })
+    }),
+  testTelegram: (text: string) =>
+    requestJson<{ messageId: string; targetChatId: string }>('/api/test/telegram', {
       method: 'POST',
       body: JSON.stringify({ text })
     }),
@@ -390,6 +407,17 @@ export const api = {
       fileName: string;
       sizeBytes: number;
     }>('/api/files/send-whatsapp', {
+      method: 'POST',
+      body: JSON.stringify({ path: targetPath, ...(caption ? { caption } : {}) })
+    }),
+  sendFileToTelegram: (targetPath: string, caption?: string) =>
+    requestJson<{
+      ok: boolean;
+      messageId: string;
+      targetChatId: string;
+      fileName: string;
+      sizeBytes: number;
+    }>('/api/files/send-telegram', {
       method: 'POST',
       body: JSON.stringify({ path: targetPath, ...(caption ? { caption } : {}) })
     })

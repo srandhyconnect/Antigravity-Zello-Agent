@@ -58,6 +58,7 @@ Talk hands-free over Zello Push-to-Talk or message your Radio Coordinator direct
                        |      |-- TTS Providers (Qwen / ElevenLabs / Google Gemini/Cloud|
                        |      |-- Gemini Live Native Audio Voice Agent (WebSocket)      |
                        |      |-- WhatsApp Coordinator (Baileys, Allowlist, Files)      |
+                       |      |-- Telegram Bot Bridge (Long-Polling, Allowlist, Voice) |
                        |      |-- Sandboxed File Manager & Zero-Exposure Vault Broker   |
                        +--------------------+-----------------------+-------------------+
                                             |                       |
@@ -80,7 +81,7 @@ Talk hands-free over Zello Push-to-Talk or message your Radio Coordinator direct
 - **Zello Push-to-Talk WebSocket Bridge:** Supports Consumer (`wss://zello.io/ws` with RS256 JWT) and Zello Work (`wss://zellowork.io/ws/<network>`), drift-compensated Opus frame pacing, automatic reconnect, barge-in interruption when the operator speaks again, and optional analog walkie-talkie Radio FX.
 - **Multi-Provider STT and TTS:**
   - Speech-to-Text: Groq (`whisper-large-v3-turbo`, default) and ElevenLabs Scribe (`scribe_v1`).
-  - Text-to-Speech: Qwen Cloud (DashScope), ElevenLabs, Google Gemini TTS, Google Gemini Live WebSocket, and Google Cloud TTS (Chirp3-HD and WaveNet voices), with deterministic markdown stripping and sentence chunking before synthesis.
+  - Text-to-Speech: Microsoft Edge TTS (Free Neural, no API key required), Qwen Cloud (DashScope), ElevenLabs, Google Gemini TTS, Google Gemini Live WebSocket, and Google Cloud TTS (Chirp3-HD and WaveNet voices), with deterministic markdown stripping and sentence chunking before synthesis.
 - **Gemini Live Native Audio Mode:** End-to-end bidirectional WebSocket voice agent with pre-tool interim audio acknowledgements while tool calls execute.
 - **Speaker Voice Identity:** Local speaker recognition (`sherpa-onnx-node` with a zero-dependency Acoustic MFCC fallback), automatic capture of unknown speakers, profile enrollment and merging, and an optional owner-only command guard.
 
@@ -89,6 +90,11 @@ Talk hands-free over Zello Push-to-Talk or message your Radio Coordinator direct
 - **Strict Default-Deny Isolation:** An inbound contact allowlist paired with a server-side outbound JID guard (`src/orchestrator/whatsapp-routing.ts`) ensures the agent never replies to or messages unauthorized chats.
 - **Flexible Reply and Audio Routing:** Route replies to `same_chat`, `fixed_target`, or `zello_only`, toggle automatic Zello voice broadcast per reply, or override per message with `/voice` and `/silent`.
 - **Bidirectional File Transfer:** Incoming WhatsApp attachments save into the managed workspace and pass into agent context. The agent sends reports or generated files back to WhatsApp via `scripts/agy-whatsapp.ts` or `[[SEND_WA_FILE: ...]]`.
+
+### Telegram Bot Bridge and Routing
+- **Zero-Dependency Bot API Polling:** Connect a `@BotFather` token encrypted at rest with AES-256-GCM (`APP_SECRET`) using native HTTP long-polling (`getUpdates`).
+- **Strict Chat ID Isolation and Discovery:** Default-deny inbound and outbound Chat ID guard (`src/orchestrator/telegram-routing.ts`) with a built-in Recent Detected Chats discovery table so you can approve your numeric Chat ID in one click.
+- **Voice Notes, Files, and Zello Bridging:** Transcribe incoming Telegram voice notes via configured STT, exchange documents and photos with the Radio Coordinator and File Manager, mirror Zello transcripts or background subagent updates to Telegram, and control Zello playback per message with `/voice` and `/silent`.
 
 ### Sandboxed Antigravity CLI, Terminal, Skills, MCP, and Code Graph
 - **Hardened Sidecar Sandbox (`agy-sandbox`):** Built on `oven/bun:1-slim` with the official native Antigravity CLI (`agy`) binary (supporting `linux/amd64` and `linux/arm64` with zero Node.js/npm overhead). Runs as non-root `agent` (UID `1000`) with `cap_drop: ALL`, `no-new-privileges`, process/memory limits, and zero bind mount to `/data` or the host root.
@@ -111,6 +117,7 @@ Talk hands-free over Zello Push-to-Talk or message your Radio Coordinator direct
 | **Monitoring** | **Activity Log** | Full chronological RX/TX transcripts, latencies, and error filter |
 | **Channels & Routing** | **Zello Channel** | Zello Consumer/Work credentials, speaker allowlist, reconnect/disconnect |
 | **Channels & Routing** | **WhatsApp** | Baileys QR pairing, strict contact allowlist, Self-Chat, reply routing, Zello audio toggle |
+| **Channels & Routing** | **Telegram Bot** | `@BotFather` token polling, strict Chat ID allowlist, voice note STT, Zello mirror & routing |
 | **AI Agent & Persona** | **Antigravity CLI** | Host/sandbox bridge URL, Bearer token, Gemini Live voice settings, live prompt test |
 | **AI Agent & Persona** | **Antigravity Terminal** | Interactive `xterm.js` Bun PTY terminal, `agy` CLI TUI, and Google Auth login |
 | **AI Agent & Persona** | **Code Graph** | Interactive SVG module dependency graph, node inspector, exports, Graph/List toggle |
@@ -119,7 +126,7 @@ Talk hands-free over Zello Push-to-Talk or message your Radio Coordinator direct
 | **AI Agent & Persona** | **Subagents & Jobs** | Live background worker monitor, execution logs, and job cancellation |
 | **AI Agent & Persona** | **MCP Servers** | Register, toggle, and remove MCP tool servers on the bridge |
 | **Voice Pipeline** | **Speech-to-Text** | Groq Whisper / ElevenLabs Scribe config and Voice Identity speaker profiles |
-| **Voice Pipeline** | **Text-to-Speech** | Qwen / ElevenLabs / Google TTS config, chunking, and analog Radio FX |
+| **Voice Pipeline** | **Text-to-Speech** | Microsoft Edge (Free Neural), Qwen, ElevenLabs, and Google TTS config, chunking, and Radio FX |
 | **Tools & Vault** | **File Manager** | Upload, organize, move, delete, download, and forward files to WhatsApp |
 | **Tools & Vault** | **Credential Vault** | Encrypted zero-exposure secret store for agent broker scripts |
 | **Tools & Vault** | **Test Bench** | End-to-end STT audio upload/recording, TTS browser preview/Zello broadcast, WhatsApp test |

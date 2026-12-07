@@ -14,6 +14,7 @@
     Mic,
     Play,
     Radio,
+    Send,
     Square,
     Terminal,
     Volume2,
@@ -31,6 +32,7 @@
     | 'activity'
     | 'zello'
     | 'whatsapp'
+    | 'telegram'
     | 'antigravity'
     | 'stt'
     | 'tts'
@@ -77,16 +79,20 @@
     logs.filter(
       (l) =>
         l.direction === 'zello_to_wa' ||
+        l.direction === 'zello_to_tg' ||
         l.direction === 'zello_to_agy' ||
-        l.direction === 'wa_to_agy'
+        l.direction === 'wa_to_agy' ||
+        l.direction === 'tg_to_agy'
     )
   );
   const txLogs = $derived(
     logs.filter(
       (l) =>
         l.direction === 'wa_to_zello' ||
+        l.direction === 'tg_to_zello' ||
         l.direction === 'agy_to_zello' ||
-        l.direction === 'agy_to_wa'
+        l.direction === 'agy_to_wa' ||
+        l.direction === 'agy_to_tg'
     )
   );
   const errLogs = $derived(logs.filter((l) => l.status === 'error'));
@@ -165,10 +171,14 @@
   function directionInfo(direction: ActivityLogEntry['direction']): { label: string; cls: string } {
     if (direction === 'zello_to_wa') return { label: 'RX Zello -> WA', cls: 'tag-ok' };
     if (direction === 'wa_to_zello') return { label: 'TX WA -> Zello', cls: 'tag-tx' };
+    if (direction === 'zello_to_tg') return { label: 'RX Zello -> TG', cls: 'tag-ok' };
+    if (direction === 'tg_to_zello') return { label: 'TX TG -> Zello', cls: 'tag-tx' };
     if (direction === 'zello_to_agy') return { label: 'RX Zello -> AGY', cls: 'tag-ok' };
     if (direction === 'agy_to_zello') return { label: 'TX AGY -> Zello', cls: 'tag-tx' };
     if (direction === 'wa_to_agy') return { label: 'RX WA -> AGY', cls: 'tag-ok' };
     if (direction === 'agy_to_wa') return { label: 'TX AGY -> WA', cls: 'tag-tx' };
+    if (direction === 'tg_to_agy') return { label: 'RX TG -> AGY', cls: 'tag-ok' };
+    if (direction === 'agy_to_tg') return { label: 'TX AGY -> TG', cls: 'tag-tx' };
     return { label: 'System', cls: '' };
   }
 
@@ -644,6 +654,25 @@
           </button>
         {/if}
 
+        {#if config?.telegram.enabled || snapshot.telegram.state !== 'disconnected'}
+          <button type="button" class="node-card" onclick={() => onNavigate('telegram')}>
+            <div class="node-top">
+              <span class="node-name">
+                <Send size={15} class="shrink-0" />
+                <span>Telegram Bot</span>
+              </span>
+              <span class={`badge badge-sm gap-1 ${badgeClass(snapshot.telegram.state)}`}>
+                {@render stateIcon(snapshot.telegram.state)}
+                <span>{stateLabel(snapshot.telegram.state)}</span>
+              </span>
+            </div>
+            <p class="node-detail">{snapshot.telegram.detail}</p>
+            {#if snapshot.telegram.lastError}
+              <p class="node-error">{snapshot.telegram.lastError}</p>
+            {/if}
+          </button>
+        {/if}
+
         <button type="button" class="node-card" onclick={() => onNavigate('tts')}>
           <div class="node-top">
             <span class="node-name">
@@ -735,9 +764,9 @@
             <li class="recent-row" class:recent-row-err={entry.status === 'error'}>
               <div class="recent-top">
                 <span class={`tag mono ${entry.status === 'error' ? 'tag-err' : dir.cls}`}>
-                  {#if entry.direction === 'zello_to_wa' || entry.direction === 'zello_to_agy' || entry.direction === 'wa_to_agy'}
+                  {#if entry.direction === 'zello_to_wa' || entry.direction === 'zello_to_tg' || entry.direction === 'zello_to_agy' || entry.direction === 'wa_to_agy' || entry.direction === 'tg_to_agy'}
                     <ArrowDownLeft size={12} />
-                  {:else if entry.direction === 'wa_to_zello' || entry.direction === 'agy_to_zello' || entry.direction === 'agy_to_wa'}
+                  {:else if entry.direction === 'wa_to_zello' || entry.direction === 'tg_to_zello' || entry.direction === 'agy_to_zello' || entry.direction === 'agy_to_wa' || entry.direction === 'agy_to_tg'}
                     <ArrowUpRight size={12} />
                   {:else}
                     <Terminal size={12} />

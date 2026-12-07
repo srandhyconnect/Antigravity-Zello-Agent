@@ -7,6 +7,7 @@
     MessageSquare,
     Mic,
     Radio,
+    Send,
     Volume2,
     XCircle
   } from '@lucide/svelte';
@@ -17,7 +18,8 @@
     ffmpegAvailable: boolean;
     activeTab?: string;
     antigravityEnabled?: boolean;
-    onSelectTab: (tab: 'zello' | 'antigravity' | 'whatsapp' | 'stt' | 'tts') => void;
+    telegramEnabled?: boolean;
+    onSelectTab: (tab: 'zello' | 'antigravity' | 'whatsapp' | 'telegram' | 'stt' | 'tts') => void;
   }
 
   let {
@@ -25,6 +27,7 @@
     ffmpegAvailable,
     activeTab = '',
     antigravityEnabled = false,
+    telegramEnabled = false,
     onSelectTab
   }: Props = $props();
 
@@ -150,6 +153,27 @@
         </button>
       {/if}
 
+      {#if telegramEnabled || (snapshot.telegram && snapshot.telegram.state !== 'disconnected')}
+        <button
+          type="button"
+          class="telemetry-tile"
+          class:telemetry-tile-active={activeTab === 'telegram'}
+          onclick={() => onSelectTab('telegram')}
+        >
+          <div class="telemetry-head">
+            <span class="telemetry-name">
+              <Send size={14} class="shrink-0" />
+              <span>Telegram</span>
+            </span>
+            <span class={`badge badge-sm gap-1 ${badgeClass(snapshot.telegram.state)}`}>
+              {@render stateIcon(snapshot.telegram.state)}
+              <span>{stateLabel(snapshot.telegram.state)}</span>
+            </span>
+          </div>
+          <p class="telemetry-detail">{snapshot.telegram.detail}</p>
+        </button>
+      {/if}
+
       <button
         type="button"
         class="telemetry-tile"
@@ -213,7 +237,7 @@
 
   @media (min-width: 768px) {
     .telemetry-grid {
-      grid-template-columns: repeat(4, minmax(0, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
       gap: 12px;
     }
   }

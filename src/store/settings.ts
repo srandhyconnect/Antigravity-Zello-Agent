@@ -4,6 +4,7 @@ import type {
   MaskedAppConfig,
   SoulConfig,
   SttConfig,
+  TelegramConfig,
   TtsConfig,
   VoiceIdentityConfig,
   WhatsAppConfig,
@@ -37,6 +38,20 @@ export const DEFAULT_CONFIG: AppConfig = {
     speakRepliesToZello: false,
     allowVoiceOverrides: true,
     notifyJobsToWhatsApp: true
+  },
+  telegram: {
+    enabled: false,
+    botToken: '',
+    apiBaseUrl: 'https://api.telegram.org',
+    targetChatId: '',
+    allowedChatIds: '',
+    commandPrefix: '',
+    replyMode: 'same_chat',
+    speakRepliesToZello: false,
+    allowVoiceOverrides: true,
+    transcribeVoiceNotes: true,
+    mirrorZelloToTelegram: false,
+    notifyJobsToTelegram: true
   },
   antigravity: {
     enabled: false,
@@ -107,6 +122,9 @@ export const DEFAULT_CONFIG: AppConfig = {
     googleCloudEncoding: 'MP3',
     googleCloudSpeakingRate: 1,
     googleCloudPitch: 0,
+    microsoftEdgeRate: 0,
+    microsoftEdgePitch: 0,
+    microsoftEdgeVolume: 0,
     maxChunkChars: 450,
     stripEmoji: true,
     radioFxEnabled: true,
@@ -195,6 +213,28 @@ export class SettingsStore {
   saveWhatsApp(patch: Partial<WhatsAppConfig>): WhatsAppConfig {
     const next: WhatsAppConfig = { ...this.getWhatsApp(), ...patch };
     this.writeSection('whatsapp', next);
+    return next;
+  }
+
+  getTelegram(): TelegramConfig {
+    const raw = this.readSection('telegram', DEFAULT_CONFIG.telegram);
+    return {
+      ...raw,
+      botToken: this.safeDecrypt(raw.botToken)
+    };
+  }
+
+  saveTelegram(patch: Partial<TelegramConfig>): TelegramConfig {
+    const current = this.getTelegram();
+    const next: TelegramConfig = {
+      ...current,
+      ...patch,
+      botToken: patch.botToken !== undefined ? patch.botToken : current.botToken
+    };
+    this.writeSection('telegram', {
+      ...next,
+      botToken: encryptSecret(next.botToken, this.appSecret)
+    });
     return next;
   }
 
@@ -355,6 +395,7 @@ export class SettingsStore {
     return {
       zello: this.getZello(),
       whatsapp: this.getWhatsApp(),
+      telegram: this.getTelegram(),
       antigravity: this.getAntigravity(),
       soul: this.getSoul(),
       stt: this.getStt(),
@@ -373,6 +414,10 @@ export class SettingsStore {
         authToken: maskSecret(all.zello.authToken)
       },
       whatsapp: all.whatsapp,
+      telegram: {
+        ...all.telegram,
+        botToken: maskSecret(all.telegram.botToken)
+      },
       antigravity: {
         ...all.antigravity,
         bridgeSecret: maskSecret(all.antigravity.bridgeSecret),

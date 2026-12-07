@@ -31,6 +31,12 @@
   let waError = $state<string | null>(null);
   let waResult = $state<string | null>(null);
 
+  // Test Telegram state
+  let tgText = $state('Tes koneksi Telegram Bot dari Antigravity-Zello-Agent.');
+  let tgLoading = $state(false);
+  let tgError = $state<string | null>(null);
+  let tgResult = $state<string | null>(null);
+
   async function runTts(broadcastToZello: boolean) {
     ttsLoading = true;
     ttsError = null;
@@ -116,6 +122,21 @@
       waError = err instanceof Error ? err.message : 'Failed to send WhatsApp test message.';
     } finally {
       waLoading = false;
+    }
+  }
+
+  async function runTelegramTest(event: SubmitEvent) {
+    event.preventDefault();
+    tgLoading = true;
+    tgError = null;
+    tgResult = null;
+    try {
+      const res = await api.testTelegram(tgText);
+      tgResult = `Message sent to Telegram chat ${res.targetChatId} (ID: ${res.messageId || 'ok'}).`;
+    } catch (err) {
+      tgError = err instanceof Error ? err.message : 'Failed to send Telegram test message.';
+    } finally {
+      tgLoading = false;
     }
   }
 </script>
@@ -257,6 +278,48 @@
         >
           <Send size={15} />
           <span>{waLoading ? 'Sending...' : 'Send Test WhatsApp Message'}</span>
+        </button>
+      </div>
+    </form>
+  </section>
+
+  <section class="panel" aria-label="Test Telegram Bot outbound message">
+    <div class="panel-header">
+      <div>
+        <h2 class="panel-title flex items-center gap-2">
+          <Send size={18} class="text-primary shrink-0" />
+          <span>4. Send Test Message to Telegram Bot</span>
+        </h2>
+        <p class="panel-desc">Sends a direct test message to your configured Telegram Primary Target Chat ID (or first Allowed Chat ID).</p>
+      </div>
+    </div>
+
+    <form onsubmit={runTelegramTest} class="form-grid">
+      <div class="field">
+        <label for="test-tg-text">Message Text</label>
+        <RichTextEditor
+          id="test-tg-text"
+          rows={3}
+          placeholder="Type a message to send via your Telegram Bot..."
+          bind:value={tgText}
+        />
+      </div>
+
+      {#if tgError}
+        <div class="banner banner-err" role="alert">{tgError}</div>
+      {/if}
+      {#if tgResult}
+        <div class="banner banner-ok" role="status">{tgResult}</div>
+      {/if}
+
+      <div class="actions-row">
+        <button
+          type="submit"
+          class="btn btn-primary gap-2"
+          disabled={tgLoading || snapshot?.telegram.state !== 'connected'}
+        >
+          <Send size={15} />
+          <span>{tgLoading ? 'Sending...' : 'Send Test Telegram Message'}</span>
         </button>
       </div>
     </form>

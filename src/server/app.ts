@@ -7,11 +7,13 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { checkFfmpegAvailable } from '../audio/ffmpeg.js';
 import { normalizeAntigravityEndpoint } from '../bridges/antigravity/client.js';
+import { normalizeTelegramApiBaseUrl } from '../bridges/telegram/client.js';
 import type { BridgeOrchestrator } from '../orchestrator/bridge.js';
 import { getElevenLabsApiBaseUrl } from '../providers/elevenlabs-url.js';
 import { normalizeGoogleCloudTtsBaseUrl } from '../providers/tts/google-cloud.js';
 import { normalizeGoogleGeminiLiveBaseUrl } from '../providers/tts/google-gemini-live.js';
 import { normalizeGoogleGeminiBaseUrl } from '../providers/tts/google-gemini.js';
+import { normalizeMicrosoftEdgeBaseUrl } from '../providers/tts/microsoft-edge.js';
 import type {
   ActivityLogEntry,
   ActivityStatus,
@@ -88,6 +90,21 @@ const whatsappPatchSchema = z.object({
   speakRepliesToZello: z.boolean().optional(),
   allowVoiceOverrides: z.boolean().optional(),
   notifyJobsToWhatsApp: z.boolean().optional()
+});
+
+const telegramPatchSchema = z.object({
+  enabled: z.boolean(),
+  botToken: z.string().optional(),
+  apiBaseUrl: z.string().trim().max(300).optional(),
+  targetChatId: z.string().trim().max(64),
+  allowedChatIds: z.string().max(4000).optional(),
+  commandPrefix: z.string().trim().max(32).optional(),
+  replyMode: z.enum(['same_chat', 'fixed_target', 'zello_only']).optional(),
+  speakRepliesToZello: z.boolean().optional(),
+  allowVoiceOverrides: z.boolean().optional(),
+  transcribeVoiceNotes: z.boolean().optional(),
+  mirrorZelloToTelegram: z.boolean().optional(),
+  notifyJobsToTelegram: z.boolean().optional()
 });
 
 const antigravityPatchSchema = z.object({
@@ -327,7 +344,14 @@ const MAX_VOICE_UPLOAD_BYTES = 12 * 1024 * 1024;
 
 const ttsPatchSchema = z
   .object({
-    provider: z.enum(['qwen', 'elevenlabs', 'google_gemini', 'google_gemini_live', 'google_cloud']),
+    provider: z.enum([
+      'qwen',
+      'elevenlabs',
+      'google_gemini',
+      'google_gemini_live',
+      'google_cloud',
+      'microsoft_edge'
+    ]),
     apiKey: z.string().optional(),
     baseUrl: z.string().trim().min(1),
     model: z.string().trim(),
@@ -373,6 +397,9 @@ const ttsPatchSchema = z
     googleCloudEncoding: z.enum(['MP3', 'OGG_OPUS', 'LINEAR16']).optional(),
     googleCloudSpeakingRate: z.number().min(0.25).max(2).optional(),
     googleCloudPitch: z.number().min(-20).max(20).optional(),
+    microsoftEdgeRate: z.number().min(-50).max(100).optional(),
+    microsoftEdgePitch: z.number().min(-50).max(50).optional(),
+    microsoftEdgeVolume: z.number().min(-50).max(50).optional(),
     maxChunkChars: z.number().int().min(80).max(4000),
     stripEmoji: z.boolean(),
     radioFxEnabled: z.boolean().optional(),
@@ -380,7 +407,7 @@ const ttsPatchSchema = z
     radioEndClickEnabled: z.boolean().optional()
   })
   .superRefine((value, ctx) => {
-    if (value.provider !== 'google_cloud' && value.model.length === 0) {
+    if (value.provider !== 'google_cloud' && value.provider !== 'microsoft_edge' && value.model.length === 0) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['model'],
@@ -503,7 +530,8 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       uptimeSec: snap.uptimeSec,
       ffmpeg: ffmpegAvailable,
       zello: snap.zello.state,
-      whatsapp: snap.whatsapp.state
+      whatsapp: snap.whatsapp.state,
+      telegram: snap.telegram.state
     };
   });
 
@@ -596,6 +624,31 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     }
     settings.saveWhatsApp(parsed.data);
     orchestrator.reloadWhatsApp();
+    return settings.getAllMasked();
+  });
+
+  app.put('/api/config/telegram', { preHandler: requireAuth }, async (request, reply) => {
+    const parsed = telegramPatchSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? 'Invalid Telegram configuration.' });
+    }
+    if (isUrlLikeApiKey(parsed.data.botToken)) {
+      return reply.code(400).send({
+        error: 'Telegram Bot Token cannot be a URL. Paste the token from @BotFather (for example 123456:ABC-DEF...).'
+      });
+    }
+    const data = { ...parsed.data };
+    if (data.apiBaseUrl !== undefined) {
+      try {
+        data.apiBaseUrl = normalizeTelegramApiBaseUrl(data.apiBaseUrl);
+      } catch (err) {
+        return reply.code(400).send({
+          error: err instanceof Error ? err.message : 'Invalid Telegram Bot API Base URL.'
+        });
+      }
+    }
+    settings.saveTelegram(data);
+    orchestrator.reloadTelegram();
     return settings.getAllMasked();
   });
 
@@ -1455,6 +1508,28 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     }
   });
 
+  app.post('/api/files/send-telegram', { preHandler: requireAuth }, async (request, reply) => {
+    const parsed = z
+      .object({
+        path: z.string().trim().min(1).max(500),
+        caption: z.string().max(1000).optional()
+      })
+      .safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({
+        error: parsed.error.issues[0]?.message ?? 'Invalid Telegram file send request.'
+      });
+    }
+    try {
+      const res = await orchestrator.sendManagedFileToTelegram(parsed.data.path, parsed.data.caption);
+      return { ok: true, ...res };
+    } catch (err) {
+      return reply.code(400).send({
+        error: err instanceof Error ? err.message : 'Failed to send file via Telegram.'
+      });
+    }
+  });
+
   app.put('/api/config/stt', { preHandler: requireAuth }, async (request, reply) => {
     const parsed = sttPatchSchema.safeParse(request.body);
     if (!parsed.success) {
@@ -1747,6 +1822,17 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       if (!data.model) {
         data.model = 'google-cloud-tts';
       }
+    } else if (data.provider === 'microsoft_edge') {
+      try {
+        data.baseUrl = normalizeMicrosoftEdgeBaseUrl(data.baseUrl);
+      } catch (err) {
+        return reply.code(400).send({
+          error: err instanceof Error ? err.message : 'Invalid Microsoft Edge TTS WebSocket URL.'
+        });
+      }
+      if (!data.model) {
+        data.model = 'edge-neural-tts';
+      }
     }
     settings.saveTts(data);
     orchestrator.notifyConfigChanged();
@@ -1767,6 +1853,22 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   app.post('/api/whatsapp/reconnect', { preHandler: requireAuth }, async () => {
     orchestrator.whatsapp.reconnect();
     return orchestrator.getSnapshot();
+  });
+
+  app.post('/api/telegram/reconnect', { preHandler: requireAuth }, async () => {
+    orchestrator.telegram.reconnect();
+    return orchestrator.getSnapshot();
+  });
+
+  app.post('/api/telegram/disconnect', { preHandler: requireAuth }, async () => {
+    orchestrator.telegram.disconnect(true);
+    return orchestrator.getSnapshot();
+  });
+
+  app.get('/api/telegram/chats', { preHandler: requireAuth }, async () => {
+    return {
+      items: orchestrator.telegram.listRecentChats()
+    };
   });
 
   app.post('/api/whatsapp/reset', { preHandler: requireAuth }, async () => {
@@ -1875,6 +1977,26 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     } catch (err) {
       return reply.code(400).send({
         error: err instanceof Error ? err.message : 'Failed to send WhatsApp test message.'
+      });
+    }
+  });
+
+  app.post('/api/test/telegram', { preHandler: [requireAuth, enforceTestRateLimit] }, async (request, reply) => {
+    const parsed = z
+      .object({
+        text: z.string().trim().min(1, 'Enter a message to send.').max(1000)
+      })
+      .safeParse(request.body);
+
+    if (!parsed.success) {
+      return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? 'Invalid Telegram test payload.' });
+    }
+
+    try {
+      return await orchestrator.sendTestTelegramMessage(parsed.data.text);
+    } catch (err) {
+      return reply.code(400).send({
+        error: err instanceof Error ? err.message : 'Failed to send Telegram test message.'
       });
     }
   });

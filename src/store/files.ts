@@ -296,6 +296,15 @@ export class FileManagerStore {
     });
   }
 
+  archiveTelegramInbox(fileName: string, data: Buffer): ManagedFileEntry {
+    return this.saveFile({
+      folderPath: 'telegram-inbox',
+      fileName,
+      data,
+      avoidOverwrite: true
+    });
+  }
+
   archiveBotOutput(fileName: string, data: Buffer): ManagedFileEntry {
     return this.saveFile({
       folderPath: 'bot-outputs',

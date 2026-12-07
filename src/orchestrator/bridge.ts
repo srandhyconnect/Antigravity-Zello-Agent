@@ -40,6 +40,15 @@ import { BaileysWhatsAppBridge, normalizeWhatsAppJid } from '../bridges/whatsapp
 import type { IncomingWhatsAppText } from '../bridges/whatsapp/interface.js';
 import type { WasaSecretStore } from '../bridges/whatsapp/wasa.js';
 import {
+  TelegramBotBridge,
+  type IncomingTelegramMessage
+} from '../bridges/telegram/client.js';
+import {
+  parseTelegramCoordinatorInput,
+  resolveTelegramNotificationTarget,
+  resolveTelegramReplyDestination
+} from './telegram-routing.js';
+import {
   parseWhatsAppCoordinatorInput,
   resolveWhatsAppJobNotificationTarget,
   resolveWhatsAppReplyDestination
@@ -52,6 +61,7 @@ import { ElevenLabsTtsProvider } from '../providers/tts/elevenlabs.js';
 import { GoogleCloudTtsProvider } from '../providers/tts/google-cloud.js';
 import { GoogleGeminiLiveTtsProvider } from '../providers/tts/google-gemini-live.js';
 import { GoogleGeminiTtsProvider } from '../providers/tts/google-gemini.js';
+import { MicrosoftEdgeTtsProvider } from '../providers/tts/microsoft-edge.js';
 import { QwenTtsProvider } from '../providers/tts/qwen.js';
 import type { ActivityLogStore, NewActivityLog } from '../store/logs.js';
 import type { WhatsAppContactStore } from '../store/contacts.js';
@@ -111,6 +121,7 @@ export function extractFinalReplyAfterInterim(
 export class BridgeOrchestrator extends EventEmitter {
   readonly zello: ZelloBridgeClient;
   readonly whatsapp: BaileysWhatsAppBridge;
+  readonly telegram: TelegramBotBridge;
   readonly files: FileManagerStore;
   private readonly antigravityClient = new AntigravityBridgeClient();
   private readonly geminiLiveAgent = new GeminiLiveVoiceAgent();
@@ -121,6 +132,7 @@ export class BridgeOrchestrator extends EventEmitter {
   private readonly googleGeminiTts = new GoogleGeminiTtsProvider();
   private readonly googleGeminiLiveTts = new GoogleGeminiLiveTtsProvider();
   private readonly googleCloudTts = new GoogleCloudTtsProvider();
+  private readonly microsoftEdgeTts = new MicrosoftEdgeTtsProvider();
   private readonly voiceEmbedder: AdaptiveSpeakerEmbedder;
   private readonly startedAt = Date.now();
   private txQueue: OutboundTxJob[] = [];
@@ -134,6 +146,8 @@ export class BridgeOrchestrator extends EventEmitter {
   private antigravityLastError: string | null = null;
   private waCoordinatorChain: Promise<void> = Promise.resolve();
   private lastWhatsAppReplyJid: string | null = null;
+  private tgCoordinatorChain: Promise<void> = Promise.resolve();
+  private lastTelegramReplyChatId: string | null = null;
 
   constructor(
     private readonly settings: SettingsStore,
@@ -151,6 +165,7 @@ export class BridgeOrchestrator extends EventEmitter {
     this.files = new FileManagerStore(dataDir);
     this.zello = new ZelloBridgeClient();
     this.whatsapp = new BaileysWhatsAppBridge(dataDir, contacts, wasaSecrets);
+    this.telegram = new TelegramBotBridge();
 
     this.zello.on('status', () => this.emitSnapshot());
     this.zello.on('rx_change', (speaker: string | null) => {
@@ -167,6 +182,13 @@ export class BridgeOrchestrator extends EventEmitter {
     this.whatsapp.on('message', (msg: IncomingWhatsAppText) => {
       this.waCoordinatorChain = this.waCoordinatorChain
         .then(() => this.handleIncomingWhatsAppText(msg))
+        .catch(() => {});
+    });
+
+    this.telegram.on('status', () => this.emitSnapshot());
+    this.telegram.on('message', (msg: IncomingTelegramMessage) => {
+      this.tgCoordinatorChain = this.tgCoordinatorChain
+        .then(() => this.handleIncomingTelegramMessage(msg))
         .catch(() => {});
     });
   }
@@ -230,12 +252,14 @@ export class BridgeOrchestrator extends EventEmitter {
     const config = this.settings.getAll();
     this.zello.applyConfig(config.zello);
     this.applyEffectiveWhatsAppConfig();
+    this.telegram.applyConfig(config.telegram);
     this.emitSnapshot();
   }
 
   stop(): void {
     this.zello.disconnect(true);
     this.whatsapp.disconnect(true);
+    this.telegram.disconnect(true);
     this.geminiLiveAgent.reset();
   }
 
@@ -246,6 +270,11 @@ export class BridgeOrchestrator extends EventEmitter {
 
   reloadWhatsApp(): void {
     this.applyEffectiveWhatsAppConfig();
+    this.emitSnapshot();
+  }
+
+  reloadTelegram(): void {
+    this.telegram.applyConfig(this.settings.getTelegram());
     this.emitSnapshot();
   }
 
@@ -810,6 +839,8 @@ export class BridgeOrchestrator extends EventEmitter {
         return 'Google Gemini Live';
       case 'google_cloud':
         return 'Google Cloud TTS';
+      case 'microsoft_edge':
+        return 'Microsoft Edge TTS';
       default:
         return 'Qwen Cloud';
     }
@@ -818,9 +849,12 @@ export class BridgeOrchestrator extends EventEmitter {
   private getTtsStatus(): ServiceStatusDetail {
     const cfg = this.settings.getTts();
     const providerLabel = this.getTtsProviderLabel(cfg.provider);
-    const hasApiKey = cfg.provider === 'elevenlabs'
-      ? Boolean(getElevenLabsApiKey(cfg.apiKey))
-      : Boolean(cfg.apiKey.trim());
+    const requiresApiKey = cfg.provider !== 'microsoft_edge';
+    const hasApiKey = !requiresApiKey
+      ? true
+      : cfg.provider === 'elevenlabs'
+        ? Boolean(getElevenLabsApiKey(cfg.apiKey))
+        : Boolean(cfg.apiKey.trim());
     if (!hasApiKey) {
       return {
         state: 'unconfigured',
@@ -832,20 +866,27 @@ export class BridgeOrchestrator extends EventEmitter {
     if (this.ttsLastError) {
       return {
         state: 'error',
-        detail: cfg.provider === 'google_cloud' ? `Voice ${cfg.voice}` : `Model ${cfg.model}`,
+        detail:
+          cfg.provider === 'google_cloud' || cfg.provider === 'microsoft_edge'
+            ? `Voice ${cfg.voice}`
+            : `Model ${cfg.model}`,
         lastError: this.ttsLastError,
         updatedAt: Date.now()
       };
     }
     const shortLabel = cfg.provider === 'qwen' ? 'Qwen' : providerLabel;
     const summary =
-      cfg.provider === 'google_cloud'
+      cfg.provider === 'google_cloud' || cfg.provider === 'microsoft_edge'
         ? `${shortLabel} (${cfg.voice})`
         : `${shortLabel} ${cfg.model} (${cfg.voice})`;
     return {
       state: 'connected',
       detail: `${summary}${
-        cfg.provider === 'elevenlabs' && process.env.ELEVENLABS_API_KEY?.trim() ? ' · server environment key' : ''
+        cfg.provider === 'elevenlabs' && process.env.ELEVENLABS_API_KEY?.trim()
+          ? ' · server environment key'
+          : cfg.provider === 'microsoft_edge'
+            ? ' · free neural'
+            : ''
       }`,
       lastError: null,
       updatedAt: Date.now()
@@ -913,6 +954,7 @@ export class BridgeOrchestrator extends EventEmitter {
     return {
       zello: this.zello.getStatus(),
       whatsapp: effectiveWaStatus,
+      telegram: this.telegram.getStatus(),
       antigravity: this.getAntigravityStatus(),
       stt: this.getSttStatus(),
       tts: this.getTtsStatus(),
@@ -950,6 +992,8 @@ export class BridgeOrchestrator extends EventEmitter {
         return this.googleGeminiLiveTts.synthesize(text, config);
       case 'google_cloud':
         return this.googleCloudTts.synthesize(text, config);
+      case 'microsoft_edge':
+        return this.microsoftEdgeTts.synthesize(text, config);
       default:
         return this.qwenTts.synthesize(text, config);
     }
@@ -1038,6 +1082,7 @@ export class BridgeOrchestrator extends EventEmitter {
     }
 
     await this.maybeMirrorJobToWhatsApp(job, agentLabel, summaryText);
+    await this.maybeMirrorJobToTelegram(job, agentLabel, summaryText);
 
     if (agyConfig.voiceMode === 'gemini_live_agent' && this.resolveGeminiLiveApiKey()) {
       try {
@@ -1262,6 +1307,12 @@ export class BridgeOrchestrator extends EventEmitter {
             turn.latencyMs
           );
         }
+        await this.maybeMirrorZelloTurnToTelegram(
+          displaySender,
+          turn.inputTranscript || '[Zello Native Audio]',
+          agentLabel,
+          turn.outputTranscript || ''
+        );
         return;
       }
 
@@ -1366,12 +1417,40 @@ export class BridgeOrchestrator extends EventEmitter {
         if (finalReply) {
           this.enqueueOutboundTts('agy_to_zello', agentLabel, finalReply);
         }
+        await this.maybeMirrorZelloTurnToTelegram(
+          displaySender,
+          sttResult.text,
+          agentLabel,
+          agyRes.reply.trim()
+        );
         return;
       }
 
       const targetJid = normalizeWhatsAppJid(waConfig.targetJid);
+      const tgConfig = this.settings.getTelegram();
+      const tgTarget =
+        tgConfig.enabled && this.telegram.getStatus().state === 'connected'
+          ? resolveTelegramNotificationTarget(tgConfig)
+          : null;
+
+      if (!targetJid && tgTarget) {
+        const outboundTgText = `[Zello RX · ${displaySender}] ${sttResult.text}`;
+        await this.telegram.sendText(tgTarget, outboundTgText);
+        this.recordLog({
+          direction: 'zello_to_tg',
+          status: 'ok',
+          sender: displaySender,
+          textContent: sttResult.text,
+          sttMs: sttResult.latencyMs,
+          audioMs: stream.durationMs
+        });
+        return;
+      }
+
       if (!targetJid) {
-        throw new Error('Transcribed voice, but WhatsApp target AI Agent JID is not configured.');
+        throw new Error(
+          'Transcribed voice, but neither WhatsApp target JID nor Telegram Bot target Chat ID is configured.'
+        );
       }
 
       const outboundWaText = voiceNotice ? `${voiceNotice}\n\n${sttResult.text}` : sttResult.text;
@@ -1384,6 +1463,7 @@ export class BridgeOrchestrator extends EventEmitter {
         sttMs: sttResult.latencyMs,
         audioMs: stream.durationMs
       });
+      await this.maybeMirrorZelloTurnToTelegram(displaySender, sttResult.text, '', '');
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Inbound Zello pipeline error';
       if (message.includes('interrupted by user barge-in')) {
@@ -1456,6 +1536,369 @@ export class BridgeOrchestrator extends EventEmitter {
         }`,
         'error'
       );
+    }
+  }
+
+  private async maybeMirrorJobToTelegram(
+    job: AntigravityJobInfo,
+    agentLabel: string,
+    summaryText: string
+  ): Promise<void> {
+    const tgConfig = this.settings.getTelegram();
+    if (!tgConfig.enabled || !tgConfig.notifyJobsToTelegram) {
+      return;
+    }
+    if (this.telegram.getStatus().state !== 'connected') {
+      return;
+    }
+    const notifyTarget = resolveTelegramNotificationTarget(tgConfig);
+    if (!notifyTarget) {
+      return;
+    }
+
+    const statusTag = job.status === 'completed' ? 'Selesai' : job.status === 'failed' ? 'Gagal' : job.status;
+    const messageBody = `[${agentLabel} | Job ${statusTag}] ${job.task}\n\n${summaryText}`;
+    try {
+      await this.telegram.sendText(notifyTarget, messageBody);
+      this.recordLog({
+        direction: 'agy_to_tg',
+        status: 'ok',
+        sender: agentLabel,
+        textContent: messageBody
+      });
+    } catch (err) {
+      this.recordSystemAudit(
+        'Telegram Notify',
+        `Failed to mirror background job ${job.jobId} to Telegram (${notifyTarget}): ${
+          err instanceof Error ? err.message : 'unknown error'
+        }`,
+        'error'
+      );
+    }
+  }
+
+  private async maybeMirrorZelloTurnToTelegram(
+    speaker: string,
+    transcript: string,
+    agentLabel: string,
+    replyText: string
+  ): Promise<void> {
+    const tgConfig = this.settings.getTelegram();
+    if (!tgConfig.enabled || !tgConfig.mirrorZelloToTelegram) {
+      return;
+    }
+    if (this.telegram.getStatus().state !== 'connected') {
+      return;
+    }
+    const notifyTarget = resolveTelegramNotificationTarget(tgConfig);
+    if (!notifyTarget) {
+      return;
+    }
+
+    const lines = [`[Zello RX · ${speaker}] ${transcript}`];
+    if (replyText.trim()) {
+      lines.push(`[${agentLabel || 'Radio Coordinator'}] ${replyText.trim()}`);
+    }
+    const body = lines.join('\n\n');
+    try {
+      await this.telegram.sendText(notifyTarget, body);
+      this.recordLog({
+        direction: 'zello_to_tg',
+        status: 'ok',
+        sender: speaker,
+        textContent: body
+      });
+    } catch (err) {
+      this.recordSystemAudit(
+        'Telegram Mirror',
+        `Failed to mirror Zello turn to Telegram (${notifyTarget}): ${
+          err instanceof Error ? err.message : 'unknown error'
+        }`,
+        'error'
+      );
+    }
+  }
+
+  async handleIncomingTelegramMessage(msg: IncomingTelegramMessage): Promise<void> {
+    const tgConfig = this.settings.getTelegram();
+    if (!tgConfig.enabled) return;
+
+    const senderLabel = msg.senderUsername
+      ? `${msg.senderName} (@${msg.senderUsername})`
+      : msg.senderName || msg.chatId;
+    const agentLabel = this.settings.getSoul().agentName || 'Radio Coordinator';
+    const route = resolveTelegramReplyDestination(msg.chatId, tgConfig);
+
+    if (route.sendTelegram && route.targetChatId) {
+      this.lastTelegramReplyChatId = route.targetChatId;
+    }
+
+    const rawTrimmed = msg.text.trim();
+    if (/^\/id(?:@\S+)?$/i.test(rawTrimmed)) {
+      if (this.telegram.getStatus().state === 'connected') {
+        await this.telegram
+          .sendText(
+            msg.chatId,
+            `Chat ID: ${msg.chatId}\nType: ${msg.chatType}\nAntigravity-Zello-Agent Telegram bridge is connected.`
+          )
+          .catch(() => {});
+      }
+      return;
+    }
+
+    if (/^\/start(?:@\S+)?$/i.test(rawTrimmed)) {
+      if (this.telegram.getStatus().state === 'connected') {
+        await this.telegram
+          .sendText(
+            msg.chatId,
+            `Halo ${msg.senderName}! ${agentLabel} aktif di Telegram.\nChat ID: ${msg.chatId}\nKirim pesan, voice note, atau file untuk diteruskan ke Radio Coordinator. Gunakan /voice atau /silent untuk kontrol siaran Zello.`
+          )
+          .catch(() => {});
+      }
+      return;
+    }
+
+    if (msg.attachmentError && !msg.attachment && !rawTrimmed) {
+      this.recordLog({
+        direction: 'tg_to_agy',
+        status: 'error',
+        sender: senderLabel,
+        textContent: 'Incoming Telegram attachment could not be downloaded.',
+        errorMessage: msg.attachmentError
+      });
+      if (route.sendTelegram && route.targetChatId) {
+        await this.telegram
+          .sendText(route.targetChatId, `[${agentLabel}] ${msg.attachmentError}`)
+          .catch(() => {});
+      }
+      return;
+    }
+
+    let effectiveText = rawTrimmed;
+    let voiceTranscriptMs: number | null = null;
+    let forwardAttachment = msg.attachment;
+
+    if (msg.attachment?.isVoiceNote && tgConfig.transcribeVoiceNotes) {
+      const sttConfig = this.settings.getStt();
+      const hasSttKey =
+        sttConfig.provider === 'elevenlabs'
+          ? Boolean(getElevenLabsApiKey(sttConfig.apiKey))
+          : Boolean(sttConfig.apiKey.trim());
+      if (hasSttKey) {
+        try {
+          const sttRes = await this.transcribe(
+            msg.attachment.data,
+            msg.attachment.fileName,
+            msg.attachment.mimeType,
+            sttConfig
+          );
+          voiceTranscriptMs = sttRes.latencyMs;
+          this.sttLastError = null;
+          this.emitSnapshot();
+          if (sttRes.text.trim()) {
+            effectiveText = effectiveText
+              ? `${effectiveText}\n\n[Voice note transcript]: ${sttRes.text.trim()}`
+              : sttRes.text.trim();
+            forwardAttachment = undefined;
+          }
+        } catch (err) {
+          const sttErr = err instanceof Error ? err.message : 'STT transcription failed';
+          this.sttLastError = sttErr;
+          this.emitSnapshot();
+          this.recordSystemAudit(
+            'Telegram Voice STT',
+            `Could not transcribe Telegram voice note: ${sttErr}`,
+            'error'
+          );
+        }
+      }
+    }
+
+    if (forwardAttachment) {
+      try {
+        this.files.archiveTelegramInbox(forwardAttachment.fileName, forwardAttachment.data);
+      } catch {
+        // Non-fatal archive failure
+      }
+    }
+
+    const parsed = parseTelegramCoordinatorInput(
+      effectiveText,
+      tgConfig,
+      forwardAttachment?.fileName
+    );
+    if (!parsed.accepted) {
+      return;
+    }
+
+    const agyConfig = this.settings.getAntigravity();
+    const logSummary = forwardAttachment
+      ? `${parsed.prompt} [file: ${forwardAttachment.fileName}, ${Math.max(1, Math.round(forwardAttachment.data.length / 1024))} KB]`
+      : parsed.prompt;
+
+    if (!agyConfig.enabled || !agyConfig.endpoint.trim() || !agyConfig.bridgeSecret.trim()) {
+      if (parsed.speakToZello || tgConfig.replyMode === 'zello_only') {
+        this.recordLog({
+          direction: 'tg_to_zello',
+          status: 'ok',
+          sender: senderLabel,
+          textContent: parsed.prompt,
+          sttMs: voiceTranscriptMs
+        });
+        this.enqueueOutboundTts('tg_to_zello', senderLabel, parsed.prompt);
+        if (route.sendTelegram && route.targetChatId) {
+          await this.telegram
+            .sendText(route.targetChatId, `[Zello TX] Siaran dikirim ke channel Zello: ${parsed.prompt}`)
+            .catch(() => {});
+        }
+        return;
+      }
+
+      this.recordLog({
+        direction: 'tg_to_agy',
+        status: 'skipped',
+        sender: senderLabel,
+        textContent: logSummary,
+        sttMs: voiceTranscriptMs,
+        errorMessage: 'Antigravity CLI Radio Coordinator is disabled or unconfigured.'
+      });
+      if (route.sendTelegram && route.targetChatId) {
+        await this.telegram
+          .sendText(
+            route.targetChatId,
+            `[${agentLabel}] Antigravity CLI sedang nonaktif. Aktifkan Antigravity CLI di dashboard, atau kirim dengan /voice untuk siaran langsung ke Zello.`
+          )
+          .catch(() => {});
+      }
+      return;
+    }
+
+    this.recordLog({
+      direction: 'tg_to_agy',
+      status: 'ok',
+      sender: senderLabel,
+      textContent: logSummary,
+      sttMs: voiceTranscriptMs
+    });
+
+    if (route.sendTelegram && route.targetChatId) {
+      await this.telegram.sendChatAction(route.targetChatId, 'typing');
+    }
+
+    const effectiveSystemPrompt = [
+      this.getCompiledSoulPrompt(),
+      '[Channel Context: Telegram Direct Radio Coordinator]',
+      `Incoming chat: ${msg.chatTitle} (${msg.chatId}), sender: ${senderLabel}.`,
+      parsed.speakToZello
+        ? 'This reply will ALSO be spoken aloud on Zello radio. Keep it concise, natural for speech, and avoid markdown tables or raw URLs.'
+        : 'This reply goes to Telegram text chat. Be clear, direct, and concise. Avoid leaking any raw secrets.'
+    ].join('\n');
+
+    const inboundAttachments = forwardAttachment
+      ? [
+          {
+            fileName: forwardAttachment.fileName,
+            mimeType: forwardAttachment.mimeType,
+            kind: (forwardAttachment.mimeType.startsWith('image/')
+              ? 'image'
+              : forwardAttachment.mimeType.startsWith('audio/')
+                ? 'audio'
+                : forwardAttachment.mimeType.startsWith('video/')
+                  ? 'video'
+                  : 'document') as 'document' | 'image' | 'audio' | 'video',
+            sizeBytes: forwardAttachment.data.length,
+            base64: forwardAttachment.data.toString('base64')
+          }
+        ]
+      : undefined;
+
+    try {
+      const res = await this.antigravityClient.sendMessage({
+        text: parsed.prompt,
+        sender: `Telegram (${senderLabel})`,
+        config: {
+          ...agyConfig,
+          voiceSystemPrompt: effectiveSystemPrompt
+        },
+        attachments: inboundAttachments
+      });
+
+      this.antigravityLastError = null;
+      if (res.conversationId && res.conversationId !== agyConfig.conversationId) {
+        this.settings.saveAntigravity({ conversationId: res.conversationId });
+      }
+      this.emitSnapshot();
+
+      const replyText = res.reply.trim();
+      const outboundFiles = res.outboundFiles ?? [];
+      if (!replyText && outboundFiles.length === 0) {
+        this.recordLog({
+          direction: 'agy_to_tg',
+          status: 'skipped',
+          sender: agentLabel,
+          textContent: 'Radio Coordinator returned an empty reply.'
+        });
+        return;
+      }
+
+      if (route.sendTelegram && route.targetChatId) {
+        if (replyText) {
+          await this.telegram.sendText(route.targetChatId, replyText);
+          this.recordLog({
+            direction: 'agy_to_tg',
+            status: 'ok',
+            sender: agentLabel,
+            textContent: replyText
+          });
+        }
+        for (const file of outboundFiles) {
+          const data = Buffer.from(file.base64, 'base64');
+          try {
+            this.files.archiveBotOutput(file.fileName, data);
+          } catch {
+            // Non-fatal archive failure
+          }
+          await this.telegram.sendDocument(route.targetChatId, {
+            fileName: file.fileName,
+            mimeType: file.mimeType,
+            data,
+            caption: file.caption
+          });
+          this.recordLog({
+            direction: 'agy_to_tg',
+            status: 'ok',
+            sender: agentLabel,
+            textContent: `Sent file ${file.fileName} (${Math.max(1, Math.round(data.length / 1024))} KB)${file.caption ? `: ${file.caption}` : ''}`
+          });
+        }
+      } else if (tgConfig.replyMode === 'fixed_target' && !route.targetChatId) {
+        this.recordSystemAudit(
+          'Telegram Routing',
+          'Reply mode is set to Fixed Target, but no Primary Target Chat ID is configured. Skipped Telegram reply.',
+          'skipped'
+        );
+      }
+
+      if (parsed.speakToZello && replyText) {
+        this.enqueueOutboundTts('tg_to_zello', agentLabel, replyText);
+      }
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Radio Coordinator failed to process Telegram message.';
+      this.antigravityLastError = message;
+      this.emitSnapshot();
+      this.recordLog({
+        direction: 'tg_to_agy',
+        status: 'error',
+        sender: senderLabel,
+        textContent: logSummary,
+        errorMessage: message
+      });
+      if (route.sendTelegram && route.targetChatId && this.telegram.getStatus().state === 'connected') {
+        await this.telegram
+          .sendText(route.targetChatId, `[${agentLabel}] Maaf, gagal menghubungi Radio Coordinator: ${message}`)
+          .catch(() => {});
+      }
     }
   }
 
@@ -1732,6 +2175,46 @@ export class BridgeOrchestrator extends EventEmitter {
     };
   }
 
+  async sendManagedFileToTelegram(
+    relativePath: string,
+    caption?: string
+  ): Promise<{ messageId: string; targetChatId: string; fileName: string; sizeBytes: number }> {
+    const tgConfig = this.settings.getTelegram();
+    if (!tgConfig.enabled) {
+      throw new Error('Telegram Bot bridge is disabled.');
+    }
+
+    const destination =
+      this.lastTelegramReplyChatId || resolveTelegramNotificationTarget(tgConfig);
+    if (!destination) {
+      throw new Error(
+        'No authorized Telegram Chat ID configured. Set Primary Target Chat ID or add an Allowed Chat ID.'
+      );
+    }
+
+    const file = this.files.readFile(relativePath);
+    const messageId = await this.telegram.sendDocument(destination, {
+      fileName: file.name,
+      mimeType: file.mimeType.split(';')[0].trim(),
+      data: file.data,
+      caption: caption?.trim() || undefined
+    });
+
+    this.recordLog({
+      direction: 'agy_to_tg',
+      status: 'ok',
+      sender: 'File Manager',
+      textContent: `Sent managed file ${file.path} (${Math.max(1, Math.round(file.sizeBytes / 1024))} KB) to Telegram chat ${destination}`
+    });
+
+    return {
+      messageId,
+      targetChatId: destination,
+      fileName: file.name,
+      sizeBytes: file.sizeBytes
+    };
+  }
+
   private applyConfiguredRadioFx(pcm16k: Buffer, ttsConfig: TtsConfig): Buffer {
     return applyRadioFxToPcm16k(pcm16k, {
       enabled: ttsConfig.radioFxEnabled ?? true,
@@ -1838,7 +2321,9 @@ export class BridgeOrchestrator extends EventEmitter {
             ((ttsConfig.provider === 'google_gemini' ||
               ttsConfig.provider === 'google_gemini_live' ||
               ttsConfig.provider === 'google_cloud') &&
-              (lowerMessage.includes('google') || lowerMessage.includes('gemini')));
+              (lowerMessage.includes('google') || lowerMessage.includes('gemini'))) ||
+            (ttsConfig.provider === 'microsoft_edge' &&
+              (lowerMessage.includes('microsoft') || lowerMessage.includes('edge')));
           if (isTtsProviderError) {
             this.ttsLastError = message;
           }
@@ -1958,6 +2443,24 @@ export class BridgeOrchestrator extends EventEmitter {
       textContent: `Sent test WhatsApp message to ${targetJid}: ${text}`
     });
     return { messageId, targetJid };
+  }
+
+  async sendTestTelegramMessage(text: string): Promise<{ messageId: string; targetChatId: string }> {
+    const tgConfig = this.settings.getTelegram();
+    const targetChatId = resolveTelegramNotificationTarget(tgConfig);
+    if (!targetChatId) {
+      throw new Error(
+        'Configure a Primary Target Chat ID or add an Allowed Chat ID before sending a Telegram test message.'
+      );
+    }
+    const messageId = await this.telegram.sendText(targetChatId, text);
+    this.recordLog({
+      direction: 'system',
+      status: 'ok',
+      sender: 'Test Bench',
+      textContent: `Sent test Telegram message to ${targetChatId}: ${text}`
+    });
+    return { messageId, targetChatId };
   }
 
   async runTestAntigravity(text: string, speakToZello = false) {

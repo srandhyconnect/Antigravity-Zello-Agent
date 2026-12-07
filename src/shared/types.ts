@@ -56,6 +56,48 @@ export interface WhatsAppConfig {
   notifyJobsToWhatsApp: boolean;
 }
 
+export type TelegramReplyMode = 'same_chat' | 'fixed_target' | 'zello_only';
+
+export interface TelegramConfig {
+  enabled: boolean;
+  botToken: string;
+  apiBaseUrl: string;
+  targetChatId: string;
+  allowedChatIds: string;
+  commandPrefix: string;
+  replyMode: TelegramReplyMode;
+  speakRepliesToZello: boolean;
+  allowVoiceOverrides: boolean;
+  transcribeVoiceNotes: boolean;
+  mirrorZelloToTelegram: boolean;
+  notifyJobsToTelegram: boolean;
+}
+
+export interface MaskedTelegramConfig {
+  enabled: boolean;
+  botToken: MaskedSecret;
+  apiBaseUrl: string;
+  targetChatId: string;
+  allowedChatIds: string;
+  commandPrefix: string;
+  replyMode: TelegramReplyMode;
+  speakRepliesToZello: boolean;
+  allowVoiceOverrides: boolean;
+  transcribeVoiceNotes: boolean;
+  mirrorZelloToTelegram: boolean;
+  notifyJobsToTelegram: boolean;
+}
+
+export interface TelegramRecentChat {
+  chatId: string;
+  chatType: string;
+  title: string;
+  username: string | null;
+  lastText: string | null;
+  authorized: boolean;
+  lastSeenAt: number;
+}
+
 export type AntigravityVoiceMode = 'pipeline' | 'gemini_live_agent';
 
 export interface AntigravityConfig {
@@ -339,7 +381,13 @@ export type ElevenLabsOutputFormat =
   | 'pcm_22050'
   | 'pcm_24000';
 
-export type TtsProviderId = 'qwen' | 'elevenlabs' | 'google_gemini' | 'google_gemini_live' | 'google_cloud';
+export type TtsProviderId =
+  | 'qwen'
+  | 'elevenlabs'
+  | 'google_gemini'
+  | 'google_gemini_live'
+  | 'google_cloud'
+  | 'microsoft_edge';
 
 export type GoogleCloudTtsEncoding = 'MP3' | 'OGG_OPUS' | 'LINEAR16';
 
@@ -366,6 +414,9 @@ export interface TtsConfig {
   googleCloudEncoding: GoogleCloudTtsEncoding;
   googleCloudSpeakingRate: number;
   googleCloudPitch: number;
+  microsoftEdgeRate?: number;
+  microsoftEdgePitch?: number;
+  microsoftEdgeVolume?: number;
   maxChunkChars: number;
   stripEmoji: boolean;
   radioFxEnabled?: boolean;
@@ -396,6 +447,9 @@ export interface MaskedTtsConfig {
   googleCloudEncoding: GoogleCloudTtsEncoding;
   googleCloudSpeakingRate: number;
   googleCloudPitch: number;
+  microsoftEdgeRate?: number;
+  microsoftEdgePitch?: number;
+  microsoftEdgeVolume?: number;
   maxChunkChars: number;
   stripEmoji: boolean;
   radioFxEnabled?: boolean;
@@ -406,6 +460,7 @@ export interface MaskedTtsConfig {
 export interface AppConfig {
   zello: ZelloConfig;
   whatsapp: WhatsAppConfig;
+  telegram: TelegramConfig;
   antigravity: AntigravityConfig;
   soul: SoulConfig;
   stt: SttConfig;
@@ -416,6 +471,7 @@ export interface AppConfig {
 export interface MaskedAppConfig {
   zello: MaskedZelloConfig;
   whatsapp: WhatsAppConfig;
+  telegram: MaskedTelegramConfig;
   antigravity: MaskedAntigravityConfig;
   soul: SoulConfig;
   stt: MaskedSttConfig;
@@ -436,9 +492,16 @@ export interface WhatsAppRuntimeDetail extends ServiceStatusDetail {
   linkedName: string | null;
 }
 
+export interface TelegramRuntimeDetail extends ServiceStatusDetail {
+  botId: number | null;
+  botUsername: string | null;
+  botName: string | null;
+}
+
 export interface BridgeSnapshot {
   zello: ServiceStatusDetail;
   whatsapp: WhatsAppRuntimeDetail;
+  telegram: TelegramRuntimeDetail;
   antigravity: ServiceStatusDetail;
   stt: ServiceStatusDetail;
   tts: ServiceStatusDetail;
@@ -450,10 +513,14 @@ export interface BridgeSnapshot {
 export type ActivityDirection =
   | 'zello_to_wa'
   | 'wa_to_zello'
+  | 'zello_to_tg'
+  | 'tg_to_zello'
   | 'zello_to_agy'
   | 'agy_to_zello'
   | 'wa_to_agy'
   | 'agy_to_wa'
+  | 'tg_to_agy'
+  | 'agy_to_tg'
   | 'system';
 export type ActivityStatus = 'ok' | 'skipped' | 'error';
 

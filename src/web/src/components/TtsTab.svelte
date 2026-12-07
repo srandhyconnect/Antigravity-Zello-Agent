@@ -86,6 +86,25 @@
     'en-US-Chirp3-HD-Aoede'
   ] as const;
 
+  const MICROSOFT_EDGE_VOICES = [
+    'id-ID-ArdiNeural',
+    'id-ID-GadisNeural',
+    'en-US-EmmaMultilingualNeural',
+    'en-US-AndrewMultilingualNeural',
+    'en-US-BrianMultilingualNeural',
+    'en-US-AvaMultilingualNeural',
+    'en-US-AriaNeural',
+    'en-US-GuyNeural',
+    'en-US-JennyNeural',
+    'en-GB-SoniaNeural',
+    'en-GB-RyanNeural',
+    'ms-MY-OsmanNeural',
+    'ms-MY-YasminNeural',
+    'ja-JP-NanamiNeural',
+    'ko-KR-SunHiNeural',
+    'zh-CN-XiaoxiaoNeural'
+  ] as const;
+
   const GOOGLE_CLOUD_ENCODINGS: Array<{ value: GoogleCloudTtsEncoding; label: string }> = [
     { value: 'MP3', label: 'MP3 (audio/mpeg)' },
     { value: 'OGG_OPUS', label: 'OGG_OPUS (audio/ogg)' },
@@ -166,6 +185,14 @@
       model: 'google-cloud-tts',
       voice: 'id-ID-Chirp3-HD-Kore',
       languageType: 'Auto'
+    },
+    microsoft_edge: {
+      title: 'Microsoft Edge TTS (Free Neural)',
+      shortName: 'Microsoft Edge TTS',
+      baseUrl: 'wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1',
+      model: 'edge-neural-tts',
+      voice: 'id-ID-ArdiNeural',
+      languageType: 'Auto'
     }
   };
 
@@ -192,6 +219,9 @@
   let googleCloudEncoding = $state<GoogleCloudTtsEncoding>('MP3');
   let googleCloudSpeakingRate = $state(1);
   let googleCloudPitch = $state(0);
+  let microsoftEdgeRate = $state(0);
+  let microsoftEdgePitch = $state(0);
+  let microsoftEdgeVolume = $state(0);
   let maxChunkChars = $state(450);
   let stripEmoji = $state(true);
   let radioFxEnabled = $state(true);
@@ -240,7 +270,13 @@
   function normalizeLanguageForProvider(targetProvider: TtsProviderId, value: string): string {
     if (targetProvider === 'elevenlabs') return normalizeElevenLabsLanguage(value);
     if (targetProvider === 'google_cloud') return normalizeGoogleCloudLanguage(value);
-    if (targetProvider === 'google_gemini' || targetProvider === 'google_gemini_live') return 'Auto';
+    if (
+      targetProvider === 'google_gemini' ||
+      targetProvider === 'google_gemini_live' ||
+      targetProvider === 'microsoft_edge'
+    ) {
+      return 'Auto';
+    }
     return normalizeQwenLanguage(value);
   }
 
@@ -293,6 +329,8 @@
         return 'Gemini Live WebSocket Endpoint (BidiGenerateContent)';
       case 'google_cloud':
         return 'Google Cloud TTS API Base URL';
+      case 'microsoft_edge':
+        return 'Microsoft Edge TTS WebSocket Endpoint';
       default:
         return 'DashScope Endpoint (HTTP REST or WebSocket Inference)';
     }
@@ -307,6 +345,8 @@
         return 'Prebuilt Voice Name (voiceName)';
       case 'google_cloud':
         return 'Voice Name (voice.name)';
+      case 'microsoft_edge':
+        return 'Microsoft Neural Voice (ShortName)';
       default:
         return 'Voice (voice)';
     }
@@ -321,6 +361,8 @@
         return 'Kore';
       case 'google_cloud':
         return 'id-ID-Chirp3-HD-Kore';
+      case 'microsoft_edge':
+        return 'id-ID-ArdiNeural';
       default:
         return 'Cherry';
     }
@@ -351,6 +393,9 @@
     googleCloudEncoding = source.googleCloudEncoding ?? 'MP3';
     googleCloudSpeakingRate = source.googleCloudSpeakingRate ?? 1;
     googleCloudPitch = source.googleCloudPitch ?? 0;
+    microsoftEdgeRate = source.microsoftEdgeRate ?? 0;
+    microsoftEdgePitch = source.microsoftEdgePitch ?? 0;
+    microsoftEdgeVolume = source.microsoftEdgeVolume ?? 0;
     maxChunkChars = source.maxChunkChars;
     stripEmoji = source.stripEmoji;
     radioFxEnabled = source.radioFxEnabled ?? true;
@@ -376,7 +421,7 @@
 
     const defaults = PROVIDER_DEFAULTS[nextProvider];
     provider = nextProvider;
-    replaceKey = true;
+    replaceKey = nextProvider !== 'microsoft_edge';
     baseUrl = defaults.baseUrl;
     model = defaults.model;
     voice = defaults.voice;
@@ -397,7 +442,7 @@
       feedback = { kind: 'err', text: 'Enter the TTS API endpoint URL before saving.' };
       return;
     }
-    if (provider !== 'google_cloud' && !model.trim()) {
+    if (provider !== 'google_cloud' && provider !== 'microsoft_edge' && !model.trim()) {
       feedback = { kind: 'err', text: 'Enter a TTS model ID before saving.' };
       return;
     }
@@ -407,7 +452,8 @@
         elevenlabs: 'Enter an ElevenLabs voice_id before saving.',
         google_gemini: 'Enter a Gemini prebuilt voice name (for example Kore) before saving.',
         google_gemini_live: 'Enter a Gemini Live prebuilt voice name (for example Kore) before saving.',
-        google_cloud: 'Enter a Google Cloud voice name (for example id-ID-Chirp3-HD-Kore) before saving.'
+        google_cloud: 'Enter a Google Cloud voice name (for example id-ID-Chirp3-HD-Kore) before saving.',
+        microsoft_edge: 'Enter a Microsoft Neural voice name (for example id-ID-ArdiNeural) before saving.'
       };
       feedback = { kind: 'err', text: voiceErrMap[provider] };
       return;
@@ -444,7 +490,12 @@
     const payload: Record<string, unknown> = {
       provider,
       baseUrl: baseUrl.trim(),
-      model: provider === 'google_cloud' ? 'google-cloud-tts' : model.trim(),
+      model:
+        provider === 'google_cloud'
+          ? 'google-cloud-tts'
+          : provider === 'microsoft_edge'
+            ? 'edge-neural-tts'
+            : model.trim(),
       voice: voice.trim(),
       languageType: normalizeLanguageForProvider(provider, languageType),
       qwenFormat,
@@ -463,6 +514,9 @@
       googleCloudEncoding,
       googleCloudSpeakingRate: Number(Math.min(2, Math.max(0.25, Number(googleCloudSpeakingRate) || 1)).toFixed(2)),
       googleCloudPitch: Number(Math.min(20, Math.max(-20, Number(googleCloudPitch) || 0)).toFixed(2)),
+      microsoftEdgeRate: Math.round(Math.min(100, Math.max(-50, Number(microsoftEdgeRate) || 0))),
+      microsoftEdgePitch: Math.round(Math.min(50, Math.max(-50, Number(microsoftEdgePitch) || 0))),
+      microsoftEdgeVolume: Math.round(Math.min(50, Math.max(-50, Number(microsoftEdgeVolume) || 0))),
       maxChunkChars: Number(maxChunkChars) || 450,
       stripEmoji,
       radioFxEnabled,
@@ -470,7 +524,7 @@
       radioEndClickEnabled
     };
 
-    if (enteredApiKey || replaceKey || !config.apiKey.configured) {
+    if (provider !== 'microsoft_edge' && (enteredApiKey || replaceKey || !config.apiKey.configured)) {
       payload.apiKey = enteredApiKey;
     }
 
@@ -520,6 +574,8 @@
       <span class="tag mono">POST :generateContent</span>
     {:else if provider === 'google_gemini_live'}
       <span class="tag mono">Transport: WebSocket (Live)</span>
+    {:else if provider === 'microsoft_edge'}
+      <span class="tag mono">WebSocket · Free Neural</span>
     {:else}
       <span class="tag mono">POST /v1/text:synthesize</span>
     {/if}
@@ -544,11 +600,19 @@
         <option value="google_gemini">Google Gemini TTS (HTTP REST)</option>
         <option value="google_gemini_live">Google Gemini Live (WebSocket Audio)</option>
         <option value="google_cloud">Google Cloud TTS (Chirp 3 HD / WaveNet / Standard)</option>
+        <option value="microsoft_edge">Microsoft Edge TTS (Free Neural, No API Key)</option>
       </select>
     </div>
 
-    <div class="field full-span">
-      <label for="tts-api-key">{getApiKeyLabel(provider)}</label>
+    {#if provider === 'microsoft_edge'}
+      <div class="field full-span">
+        <div class="banner banner-ok" role="status">
+          Microsoft Edge Neural TTS is free and requires no API key. Pick a Microsoft Neural voice below and save to activate immediately.
+        </div>
+      </div>
+    {:else}
+      <div class="field full-span">
+        <label for="tts-api-key">{getApiKeyLabel(provider)}</label>
       {#if config.apiKey.configured && !replaceKey && provider === config.provider}
         <div class="secret-box">
           <span class="mono">Saved: {config.apiKey.masked}</span>
@@ -617,7 +681,8 @@
       <p class="field-hint">
         Switching providers requires entering the matching provider key. Saved keys stay masked; Show key reveals only the key being typed.
       </p>
-    </div>
+      </div>
+    {/if}
 
     <div class="field full-span">
       <label for="tts-base-url">{getBaseUrlLabel(provider)}</label>
@@ -652,6 +717,10 @@
         <p class="field-hint">
           Streams native 24 kHz PCM over <span class="mono">BidiGenerateContent</span> WebSocket and wraps to WAV automatically. Uses a strict read-aloud system instruction.
         </p>
+      {:else if provider === 'microsoft_edge'}
+        <p class="field-hint">
+          Default: <span class="mono">wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1</span>. Streams 24 kHz 48 kbps mono MP3 over WebSocket with automatic clock-skew correction.
+        </p>
       {:else}
         <p class="field-hint">
           Default: <span class="mono">https://texttospeech.googleapis.com/v1</span>. Ensure Cloud Text-to-Speech API is enabled on your Google Cloud project.
@@ -659,7 +728,7 @@
       {/if}
     </div>
 
-    {#if provider !== 'google_cloud'}
+    {#if provider !== 'google_cloud' && provider !== 'microsoft_edge'}
       <div class="field">
         <label for="tts-model">{provider === 'elevenlabs' ? 'Model ID (model_id)' : 'Model (model)'}</label>
         <input
@@ -704,7 +773,7 @@
       </div>
     {/if}
 
-    <div class={provider === 'google_cloud' ? 'field full-span' : 'field'}>
+    <div class={provider === 'google_cloud' || provider === 'microsoft_edge' ? 'field full-span' : 'field'}>
       <label for="tts-voice">{getVoiceLabel(provider)}</label>
       <input
         id="tts-voice"
@@ -714,7 +783,9 @@
           ? 'google-gemini-tts-voices'
           : provider === 'google_cloud'
             ? 'google-cloud-tts-voices'
-            : undefined}
+            : provider === 'microsoft_edge'
+              ? 'microsoft-edge-tts-voices'
+              : undefined}
         placeholder={getVoicePlaceholder(provider)}
         bind:value={voice}
       />
@@ -728,6 +799,11 @@
           <option value={v}></option>
         {/each}
       </datalist>
+      <datalist id="microsoft-edge-tts-voices">
+        {#each MICROSOFT_EDGE_VOICES as v}
+          <option value={v}></option>
+        {/each}
+      </datalist>
       <p class="field-hint">
         {#if provider === 'elevenlabs'}
           Sent in the path /v1/text-to-speech/{'{voice_id}'}.
@@ -735,6 +811,8 @@
           Prebuilt Gemini speaker name (for example Kore, Puck, Aoede, Charon, Leda, Zephyr). Supports Indonesian and mixed English automatically.
         {:else if provider === 'google_cloud'}
           Examples: <span class="mono">id-ID-Chirp3-HD-Kore</span>, <span class="mono">id-ID-Chirp3-HD-Aoede</span>, <span class="mono">id-ID-Wavenet-A</span>, <span class="mono">id-ID-Standard-A</span>.
+        {:else if provider === 'microsoft_edge'}
+          Indonesian Neural voices: <span class="mono">id-ID-ArdiNeural</span> (male), <span class="mono">id-ID-GadisNeural</span> (female). Multilingual: <span class="mono">en-US-EmmaMultilingualNeural</span>, <span class="mono">en-US-AndrewMultilingualNeural</span>.
         {:else}
           Examples: Cherry, Ethan, Serena, longxiaochun_v2, or your cloned voice ID.
         {/if}
@@ -972,7 +1050,7 @@
           </div>
         </div>
       </fieldset>
-    {:else}
+    {:else if provider === 'google_cloud'}
       <fieldset class="param-group full-span">
         <legend class="param-legend">Google Cloud TTS Request Parameters</legend>
         <div class="form-grid two-col">
@@ -1030,6 +1108,53 @@
             <span class="mono">Chirp3-HD</span> voices omit <span class="mono">speakingRate</span> and <span class="mono">pitch</span> automatically for API compatibility.
           </p>
         {/if}
+      </fieldset>
+    {:else if provider === 'microsoft_edge'}
+      <fieldset class="param-group full-span">
+        <legend class="param-legend">Microsoft Edge Neural TTS Prosody Parameters</legend>
+        <div class="form-grid two-col">
+          <div class="field">
+            <label for="msedge-rate">Speaking Rate (-50% to +100%)</label>
+            <input
+              id="msedge-rate"
+              class="input mono"
+              type="number"
+              min="-50"
+              max="100"
+              step="5"
+              bind:value={microsoftEdgeRate}
+            />
+            <p class="field-hint">0 is normal speed. Use +10 to +20 for brisk radio delivery.</p>
+          </div>
+
+          <div class="field">
+            <label for="msedge-pitch">Pitch (-50 Hz to +50 Hz)</label>
+            <input
+              id="msedge-pitch"
+              class="input mono"
+              type="number"
+              min="-50"
+              max="50"
+              step="2"
+              bind:value={microsoftEdgePitch}
+            />
+            <p class="field-hint">0 Hz keeps the default voice pitch.</p>
+          </div>
+
+          <div class="field">
+            <label for="msedge-volume">Volume (-50% to +50%)</label>
+            <input
+              id="msedge-volume"
+              class="input mono"
+              type="number"
+              min="-50"
+              max="50"
+              step="5"
+              bind:value={microsoftEdgeVolume}
+            />
+            <p class="field-hint">0% keeps default output gain.</p>
+          </div>
+        </div>
       </fieldset>
     {/if}
 

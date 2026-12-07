@@ -15,7 +15,7 @@
                        |     |-- Zello Client (WSS + Opus + Radio FX + Barge-In)        |
                        |     |-- Voice Identity (ONNX / Acoustic MFCC Embedder)         |
                        |     |-- STT (Groq Whisper / ElevenLabs Scribe)                 |
-                       |     |-- TTS (Qwen / ElevenLabs / Google Gemini / Cloud)        |
+                       |     |-- TTS (Microsoft Edge Free / Qwen / ElevenLabs / Google)   |
                        |     |-- Gemini Live Native Audio Voice Agent (WebSocket)       |
                        |     |-- WhatsApp Coordinator (Baileys + Allowlist + Files)     |
                        |     |-- File Manager Store (/data/files, path-jailed)          |
@@ -68,15 +68,17 @@ Antigravity-Zello-Agent/
 │   │   └── app.ts                     # Fastify REST routes, CSRF guard, SSE stream, static web serving
 │   ├── orchestrator/
 │   │   ├── bridge.ts                  # Central Radio Coordinator state machine, RX/TX queues, barge-in
+│   │   ├── telegram-routing.ts        # Strict default-deny Telegram Chat ID guard, reply routing & chunking
 │   │   └── whatsapp-routing.ts        # Strict default-deny allowlist, Self-Chat, reply target & outbound JID guard
 │   ├── bridges/
 │   │   ├── zello/                     # Zello WS client, binary Opus packet framing, RS256 Consumer JWT
 │   │   ├── whatsapp/                  # Baileys adapter, WhatsAppAdapter interface, WASA crypto helpers
+│   │   ├── telegram/                  # Zero-dependency Telegram Bot API long-polling, sendMessage & sendDocument
 │   │   ├── antigravity/               # HTTP/NDJSON bridge client (chat, monitor, skills, MCP, terminal, graph)
 │   │   └── gemini-live/               # Bidirectional Gemini Live native audio WebSocket agent
 │   ├── providers/
 │   │   ├── stt/                       # Groq Whisper & ElevenLabs Scribe providers
-│   │   └── tts/                       # Qwen DashScope, ElevenLabs, Google Gemini, Gemini Live, Google Cloud TTS
+│   │   └── tts/                       # Microsoft Edge Free Neural, Qwen, ElevenLabs, Google Gemini, Gemini Live, Google Cloud TTS
 │   ├── audio/
 │   │   ├── opus.ts                    # Opus encode/decode + Zello codec header helpers
 │   │   ├── ffmpeg.ts                  # PCM / WAV / MP3 / Opus resampling helpers
