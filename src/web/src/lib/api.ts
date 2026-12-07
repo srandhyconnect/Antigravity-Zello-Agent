@@ -142,10 +142,20 @@ export const api = {
       { method: 'DELETE' }
     ),
   getTerminalStatus: () => requestJson<TerminalStatusSnapshot>('/api/antigravity/terminal/status'),
-  startTerminal: (mode: TerminalSessionMode, command?: string) =>
+  startTerminal: (mode: TerminalSessionMode, command?: string, cols?: number, rows?: number) =>
     requestJson<TerminalStatusSnapshot>('/api/antigravity/terminal/start', {
       method: 'POST',
-      body: JSON.stringify({ mode, ...(command ? { command } : {}) })
+      body: JSON.stringify({
+        mode,
+        ...(command ? { command } : {}),
+        ...(typeof cols === 'number' ? { cols } : {}),
+        ...(typeof rows === 'number' ? { rows } : {})
+      })
+    }),
+  resizeTerminal: (cols: number, rows: number) =>
+    requestJson<{ ok: boolean; cols: number; rows: number }>('/api/antigravity/terminal/resize', {
+      method: 'POST',
+      body: JSON.stringify({ cols, rows })
     }),
   sendTerminalInput: (data: string) =>
     requestJson<TerminalStatusSnapshot>('/api/antigravity/terminal/input', {

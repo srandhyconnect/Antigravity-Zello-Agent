@@ -1475,9 +1475,17 @@ function ensureUrlCaptureBrowserScript(): string {
 interface ActiveTerminalProc {
   pid: number | null;
   write(data: string): void;
+  resize(cols: number, rows: number): void;
   kill(): void;
   isRunning(): boolean;
 }
+
+type TerminalStreamEvent =
+  | { type: 'chunk'; data: string }
+  | { type: 'meta' }
+  | { type: 'reset' };
+
+const MAX_RAW_TERMINAL_OUTPUT_CHARS = 128_000;
 
 class SandboxTerminalManager {
   private active: ActiveTerminalProc | null = null;
@@ -1487,19 +1495,45 @@ class SandboxTerminalManager {
   private exitCode: number | null = null;
   private authUrl: string | null = null;
   private output = '';
+  private rawOutput = '';
+  private cols = 120;
+  private rows = 36;
+  private readonly subscribers = new Set<(event: TerminalStreamEvent) => void>();
 
   isRunning(): boolean {
     return Boolean(this.active && this.active.isRunning());
   }
 
-  private refreshCapturedAuthUrl(): void {
+  subscribe(listener: (event: TerminalStreamEvent) => void): () => void {
+    this.subscribers.add(listener);
+    return () => {
+      this.subscribers.delete(listener);
+    };
+  }
+
+  private emit(event: TerminalStreamEvent): void {
+    for (const listener of this.subscribers) {
+      try {
+        listener(event);
+      } catch {
+        // Ignore dead listener errors
+      }
+    }
+  }
+
+  getRawOutput(): string {
+    return this.rawOutput;
+  }
+
+  private refreshCapturedAuthUrl(): boolean {
+    const prev = this.authUrl;
     try {
       if (fs.existsSync(AUTH_URL_CAPTURE_FILE)) {
         const raw = fs.readFileSync(AUTH_URL_CAPTURE_FILE, 'utf8').trim();
         const m = GOOGLE_AUTH_URL_RE.exec(raw);
         if (m) {
           this.authUrl = m[0];
-          return;
+          return this.authUrl !== prev;
         }
       }
     } catch {
@@ -1513,9 +1547,10 @@ class SandboxTerminalManager {
     if (matches && matches.length > 0) {
       this.authUrl = matches[matches.length - 1];
     }
+    return this.authUrl !== prev;
   }
 
-  getStatus() {
+  getMetaStatus() {
     this.refreshCapturedAuthUrl();
     return {
       bridgeReachable: true,
@@ -1529,22 +1564,59 @@ class SandboxTerminalManager {
       authUrl: this.authUrl,
       geminiBinAvailable: commandExists('gemini'),
       agyBinAvailable: commandExists(AGY_BIN),
-      output: this.output,
       updatedAt: Date.now()
     };
   }
 
+  getStatus() {
+    return {
+      ...this.getMetaStatus(),
+      output: this.output
+    };
+  }
+
   private appendOutput(chunk: string): void {
+    this.rawOutput += chunk;
+    if (this.rawOutput.length > MAX_RAW_TERMINAL_OUTPUT_CHARS) {
+      this.rawOutput = this.rawOutput.slice(-MAX_RAW_TERMINAL_OUTPUT_CHARS);
+    }
+
     const cleaned = chunk.replace(ANSI_STRIP_RE, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
     this.output += cleaned;
     if (this.output.length > MAX_TERMINAL_OUTPUT_CHARS) {
       this.output = this.output.slice(-MAX_TERMINAL_OUTPUT_CHARS);
     }
-    this.refreshCapturedAuthUrl();
+    const authChanged = this.refreshCapturedAuthUrl();
+    this.emit({ type: 'chunk', data: chunk });
+    if (authChanged) {
+      this.emit({ type: 'meta' });
+    }
   }
 
-  start(mode: TerminalSessionMode, customCommand?: string) {
+  resize(cols: number, rows: number) {
+    const safeCols = Math.max(40, Math.min(300, Math.floor(cols || 120)));
+    const safeRows = Math.max(10, Math.min(120, Math.floor(rows || 36)));
+    this.cols = safeCols;
+    this.rows = safeRows;
+    if (this.active && this.active.isRunning()) {
+      try {
+        this.active.resize(safeCols, safeRows);
+      } catch {
+        // Ignore resize failure if process just exited
+      }
+    }
+    return { ok: true, cols: safeCols, rows: safeRows };
+  }
+
+  start(mode: TerminalSessionMode, customCommand?: string, cols?: number, rows?: number) {
     this.stop();
+
+    if (typeof cols === 'number' && Number.isFinite(cols)) {
+      this.cols = Math.max(40, Math.min(300, Math.floor(cols)));
+    }
+    if (typeof rows === 'number' && Number.isFinite(rows)) {
+      this.rows = Math.max(10, Math.min(120, Math.floor(rows)));
+    }
 
     const hasGemini = commandExists('gemini');
     const hasAgy = commandExists(AGY_BIN);
@@ -1586,14 +1658,16 @@ class SandboxTerminalManager {
     this.startedAt = Date.now();
     this.exitCode = null;
     this.authUrl = null;
-    this.output = `[sandbox] Starting "${targetCmd}" in ${AGY_WORKSPACE}\n`;
+    const banner = `[sandbox] Starting "${targetCmd}" in ${AGY_WORKSPACE}\r\n`;
+    this.output = banner.replace(/\r\n/g, '\n');
+    this.rawOutput = `\x1b[2m${banner}\x1b[0m`;
 
     const termEnv: Record<string, string | undefined> = {
       ...process.env,
       TERM: 'xterm-256color',
       COLORTERM: 'truecolor',
-      COLUMNS: '240',
-      LINES: '40',
+      COLUMNS: String(this.cols),
+      LINES: String(this.rows),
       NO_BROWSER: 'true',
       BROWSER: browserCaptureScript,
       // Trigger Antigravity CLI's official Remote SSH OAuth manual URL + auth-code flow in headless Docker
@@ -1619,8 +1693,8 @@ class SandboxTerminalManager {
         cwd: AGY_WORKSPACE,
         env: termEnv,
         terminal: {
-          cols: 240,
-          rows: 40,
+          cols: this.cols,
+          rows: this.rows,
           data: (_term, data) => {
             this.appendOutput(decoder.decode(data, { stream: true }));
           }
@@ -1634,6 +1708,11 @@ class SandboxTerminalManager {
             throw new Error('Sandbox PTY terminal stream is unavailable.');
           }
           bunProc.terminal.write(data);
+        },
+        resize: (c: number, r: number) => {
+          if (bunProc.terminal && typeof bunProc.terminal.resize === 'function') {
+            bunProc.terminal.resize(c, r);
+          }
         },
         kill: () => {
           alive = false;
@@ -1650,11 +1729,12 @@ class SandboxTerminalManager {
 
       void bunProc.exited.then((code) => {
         alive = false;
-        this.appendOutput(`\n[sandbox] Process exited (code=${code ?? 'null'})\n`);
         if (this.active === handle) {
           this.active = null;
           this.exitCode = code ?? 0;
         }
+        this.appendOutput(`\r\n\x1b[2m[sandbox] Process exited (code=${code ?? 'null'})\x1b[0m\r\n`);
+        this.emit({ type: 'meta' });
       });
     } else {
       const child = spawn('sh', ['-c', targetCmd], {
@@ -1668,6 +1748,7 @@ class SandboxTerminalManager {
         write: (data: string) => {
           child.stdin.write(data);
         },
+        resize: () => {},
         kill: () => {
           try {
             child.kill('SIGTERM');
@@ -1689,23 +1770,27 @@ class SandboxTerminalManager {
       });
 
       child.on('error', (err) => {
-        this.appendOutput(`\n[sandbox error] ${err.message}\n`);
         if (this.active === handle) {
           this.active = null;
           this.exitCode = -1;
         }
+        this.appendOutput(`\r\n[sandbox error] ${err.message}\r\n`);
+        this.emit({ type: 'meta' });
       });
 
       child.on('close', (code, signal) => {
-        this.appendOutput(
-          `\n[sandbox] Process exited (code=${code ?? 'null'}${signal ? `, signal=${signal}` : ''})\n`
-        );
         if (this.active === handle) {
           this.active = null;
           this.exitCode = code ?? 0;
         }
+        this.appendOutput(
+          `\r\n[sandbox] Process exited (code=${code ?? 'null'}${signal ? `, signal=${signal}` : ''})\r\n`
+        );
+        this.emit({ type: 'meta' });
       });
     }
+
+    this.emit({ type: 'reset' });
 
     recordMonitorEvent({
       source: 'coordinator',
@@ -1728,13 +1813,16 @@ class SandboxTerminalManager {
     if (this.active) {
       this.active.kill();
       this.active = null;
+      this.emit({ type: 'meta' });
     }
     return this.getStatus();
   }
 
   clearOutput() {
     this.output = '';
+    this.rawOutput = '';
     this.authUrl = null;
+    this.emit({ type: 'reset' });
     return this.getStatus();
   }
 }
@@ -2165,17 +2253,79 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  if (req.method === 'GET' && url.pathname === '/v1/terminal/stream') {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no'
+    });
+
+    const writeSse = (event: string, payload: unknown) => {
+      if (!res.writableEnded && !res.destroyed) {
+        res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+      }
+    };
+
+    writeSse('replay', {
+      rawOutput: sandboxTerminal.getRawOutput(),
+      status: sandboxTerminal.getMetaStatus()
+    });
+
+    const unsubscribe = sandboxTerminal.subscribe((ev) => {
+      if (ev.type === 'chunk') {
+        writeSse('chunk', { data: ev.data });
+      } else if (ev.type === 'reset') {
+        writeSse('reset', {
+          rawOutput: sandboxTerminal.getRawOutput(),
+          status: sandboxTerminal.getMetaStatus()
+        });
+      } else {
+        writeSse('meta', sandboxTerminal.getMetaStatus());
+      }
+    });
+
+    const ping = setInterval(() => {
+      if (!res.writableEnded && !res.destroyed) {
+        res.write(': ping\n\n');
+      }
+    }, 15_000);
+
+    const cleanup = () => {
+      clearInterval(ping);
+      unsubscribe();
+    };
+    req.on('close', cleanup);
+    res.on('close', cleanup);
+    return;
+  }
+
   if (req.method === 'POST' && url.pathname === '/v1/terminal/start') {
-    void readJsonBody<{ mode?: string; command?: string }>(req)
+    void readJsonBody<{ mode?: string; command?: string; cols?: number; rows?: number }>(req)
       .then((body) => {
         const mode: TerminalSessionMode =
           body.mode === 'gemini_auth' || body.mode === 'gemini_cli' ? body.mode : 'shell';
-        const status = sandboxTerminal.start(mode, body.command);
+        const status = sandboxTerminal.start(mode, body.command, body.cols, body.rows);
         sendJson(res, 200, status);
       })
       .catch((err: Error & { statusCode?: number }) => {
         sendJson(res, err.statusCode || 400, {
           error: err instanceof Error ? err.message : 'Failed to start terminal session.'
+        });
+      });
+    return;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/v1/terminal/resize') {
+    void readJsonBody<{ cols?: number; rows?: number }>(req)
+      .then((body) => {
+        const cols = typeof body.cols === 'number' ? body.cols : 120;
+        const rows = typeof body.rows === 'number' ? body.rows : 36;
+        sendJson(res, 200, sandboxTerminal.resize(cols, rows));
+      })
+      .catch((err: Error & { statusCode?: number }) => {
+        sendJson(res, err.statusCode || 400, {
+          error: err instanceof Error ? err.message : 'Failed to resize terminal.'
         });
       });
     return;

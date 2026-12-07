@@ -907,13 +907,71 @@ export class AntigravityBridgeClient {
   async startTerminal(
     config: AntigravityConfig,
     mode: TerminalSessionMode,
-    command?: string
+    command?: string,
+    cols?: number,
+    rows?: number
   ): Promise<TerminalStatusSnapshot> {
     return this.requestTerminal(config, 'start', {
       method: 'POST',
-      body: { mode, ...(command ? { command } : {}) },
+      body: {
+        mode,
+        ...(command ? { command } : {}),
+        ...(typeof cols === 'number' ? { cols } : {}),
+        ...(typeof rows === 'number' ? { rows } : {})
+      },
       timeoutMs: 15_000
     });
+  }
+
+  async resizeTerminal(
+    config: AntigravityConfig,
+    cols: number,
+    rows: number
+  ): Promise<{ ok: boolean; cols: number; rows: number }> {
+    const url = deriveAntigravityTerminalEndpoint(config.endpoint, 'resize');
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5_000);
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: this.buildHeaders(config),
+        signal: controller.signal,
+        body: JSON.stringify({ cols, rows })
+      });
+      if (!res.ok) {
+        return { ok: false, cols, rows };
+      }
+      const body = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        cols?: number;
+        rows?: number;
+      };
+      return {
+        ok: body.ok !== false,
+        cols: typeof body.cols === 'number' ? body.cols : cols,
+        rows: typeof body.rows === 'number' ? body.rows : rows
+      };
+    } catch {
+      return { ok: false, cols, rows };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  getTerminalStreamRequest(config: AntigravityConfig): {
+    url: string;
+    headers: Record<string, string>;
+  } {
+    const headers: Record<string, string> = {
+      Accept: 'text/event-stream'
+    };
+    if (config.bridgeSecret.trim()) {
+      headers.Authorization = `Bearer ${config.bridgeSecret.trim()}`;
+    }
+    return {
+      url: deriveAntigravityTerminalEndpoint(config.endpoint, 'stream'),
+      headers
+    };
   }
 
   async sendTerminalInput(config: AntigravityConfig, data: string): Promise<TerminalStatusSnapshot> {

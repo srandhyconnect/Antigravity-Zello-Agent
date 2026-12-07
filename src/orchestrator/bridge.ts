@@ -659,15 +659,39 @@ export class BridgeOrchestrator extends EventEmitter {
 
   async startAntigravityTerminal(
     mode: TerminalSessionMode,
-    command?: string
+    command?: string,
+    cols?: number,
+    rows?: number
   ): Promise<TerminalStatusSnapshot> {
     const agyConfig = this.settings.getAntigravity();
     if (!agyConfig.enabled) {
       throw new Error('Enable Antigravity / Sandbox bridge before starting the interactive terminal.');
     }
-    const res = await this.antigravityClient.startTerminal(agyConfig, mode, command);
+    const res = await this.antigravityClient.startTerminal(agyConfig, mode, command, cols, rows);
     this.recordSystemAudit('Sandbox Terminal', `Started terminal session (${mode}).`);
     return res;
+  }
+
+  async resizeAntigravityTerminal(
+    cols: number,
+    rows: number
+  ): Promise<{ ok: boolean; cols: number; rows: number }> {
+    const agyConfig = this.settings.getAntigravity();
+    if (!agyConfig.enabled) return { ok: false, cols, rows };
+    return this.antigravityClient.resizeTerminal(agyConfig, cols, rows);
+  }
+
+  getAntigravityTerminalStreamRequest(): {
+    enabled: boolean;
+    url: string;
+    headers: Record<string, string>;
+  } {
+    const agyConfig = this.settings.getAntigravity();
+    if (!agyConfig.enabled || !agyConfig.endpoint.trim()) {
+      return { enabled: false, url: '', headers: {} };
+    }
+    const req = this.antigravityClient.getTerminalStreamRequest(agyConfig);
+    return { enabled: true, ...req };
   }
 
   async sendAntigravityTerminalInput(data: string): Promise<TerminalStatusSnapshot> {

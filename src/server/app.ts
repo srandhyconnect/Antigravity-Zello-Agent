@@ -817,23 +817,107 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     return orchestrator.getAntigravityTerminalStatus();
   });
 
+  app.get('/api/antigravity/terminal/stream', { preHandler: requireAuth }, async (request, reply) => {
+    const streamReq = orchestrator.getAntigravityTerminalStreamRequest();
+    if (!streamReq.enabled) {
+      return reply.code(503).send({ error: 'Antigravity sandbox bridge is disabled.' });
+    }
+
+    reply.hijack();
+    reply.raw.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no'
+    });
+
+    const abortController = new AbortController();
+    const cleanup = () => {
+      abortController.abort();
+      if (!reply.raw.writableEnded) {
+        reply.raw.end();
+      }
+    };
+    request.raw.on('close', cleanup);
+
+    try {
+      const upstream = await fetch(streamReq.url, {
+        method: 'GET',
+        headers: streamReq.headers,
+        signal: abortController.signal
+      });
+
+      if (!upstream.ok || !upstream.body) {
+        const errPayload = {
+          bridgeReachable: false,
+          bridgeError: `Terminal stream unavailable (HTTP ${upstream.status}).`
+        };
+        reply.raw.write(`event: bridge_error\ndata: ${JSON.stringify(errPayload)}\n\n`);
+        cleanup();
+        return;
+      }
+
+      const reader = upstream.body.getReader();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && !reply.raw.writableEnded && !reply.raw.destroyed) {
+          reply.raw.write(Buffer.from(value));
+        }
+      }
+    } catch (err) {
+      if (!abortController.signal.aborted && !reply.raw.writableEnded && !reply.raw.destroyed) {
+        const errPayload = {
+          bridgeReachable: false,
+          bridgeError: err instanceof Error ? err.message : 'Terminal stream disconnected.'
+        };
+        reply.raw.write(`event: bridge_error\ndata: ${JSON.stringify(errPayload)}\n\n`);
+      }
+    } finally {
+      request.raw.off('close', cleanup);
+      if (!reply.raw.writableEnded) {
+        reply.raw.end();
+      }
+    }
+  });
+
   app.post('/api/antigravity/terminal/start', { preHandler: requireAuth }, async (request, reply) => {
     const parsed = z
       .object({
         mode: z.enum(['shell', 'gemini_auth', 'gemini_cli']).default('shell'),
-        command: z.string().max(400).optional()
+        command: z.string().max(400).optional(),
+        cols: z.number().int().min(40).max(300).optional(),
+        rows: z.number().int().min(10).max(120).optional()
       })
       .safeParse(request.body ?? {});
     if (!parsed.success) {
       return reply.code(400).send({ error: 'Invalid terminal start payload.' });
     }
     try {
-      return await orchestrator.startAntigravityTerminal(parsed.data.mode, parsed.data.command);
+      return await orchestrator.startAntigravityTerminal(
+        parsed.data.mode,
+        parsed.data.command,
+        parsed.data.cols,
+        parsed.data.rows
+      );
     } catch (err) {
       return reply.code(502).send({
         error: err instanceof Error ? err.message : 'Failed to start sandbox terminal.'
       });
     }
+  });
+
+  app.post('/api/antigravity/terminal/resize', { preHandler: requireAuth }, async (request, reply) => {
+    const parsed = z
+      .object({
+        cols: z.number().int().min(40).max(300),
+        rows: z.number().int().min(10).max(120)
+      })
+      .safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Invalid resize dimensions.' });
+    }
+    return orchestrator.resizeAntigravityTerminal(parsed.data.cols, parsed.data.rows);
   });
 
   app.post('/api/antigravity/terminal/input', { preHandler: requireAuth }, async (request, reply) => {

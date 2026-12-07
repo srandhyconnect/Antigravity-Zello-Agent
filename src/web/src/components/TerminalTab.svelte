@@ -1,9 +1,13 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount } from 'svelte';
+  import { FitAddon } from '@xterm/addon-fit';
+  import { Terminal as XTerm } from '@xterm/xterm';
+  import '@xterm/xterm/css/xterm.css';
   import {
     ArrowDown,
     ArrowUp,
     Check,
+    ClipboardPaste,
     Copy,
     CornerDownLeft,
     ExternalLink,
@@ -38,13 +42,23 @@
   let actionError = $state<string | null>(null);
   let actionNotice = $state<string | null>(null);
 
-  let commandInput = $state('');
   let authCodeInput = $state('');
   let copiedAuthUrl = $state(false);
-  let autoScroll = $state(true);
+  let streamConnected = $state(false);
+  let termCols = $state(120);
+  let termRows = $state(30);
 
-  let terminalOutputEl: HTMLPreElement | null = $state(null);
-  let commandInputEl: HTMLInputElement | null = $state(null);
+  let terminalFrameEl: HTMLDivElement | null = $state(null);
+  let terminalHostEl: HTMLDivElement | null = $state(null);
+
+  let xterm: XTerm | null = null;
+  let fitAddon: FitAddon | null = null;
+  let terminalEs: EventSource | null = null;
+  let resizeTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // Ordered input queue so fast typing and pastes never arrive out of order
+  let pendingInput = '';
+  let flushingInput = false;
 
   const isReachable = $derived(Boolean(status?.bridgeReachable));
   const isRunning = $derived(Boolean(status?.running));
@@ -70,26 +84,193 @@
     });
   }
 
-  async function scrollOutputToBottom() {
-    if (!autoScroll) return;
-    await tick();
-    if (terminalOutputEl) {
-      terminalOutputEl.scrollTop = terminalOutputEl.scrollHeight;
+  function focusTerminal() {
+    xterm?.focus();
+  }
+
+  function writeIdleHint() {
+    if (!xterm) return;
+    xterm.reset();
+    xterm.writeln('\x1b[2mAntigravity Sandbox PTY ready.\x1b[0m');
+    xterm.writeln(
+      '\x1b[2mClick "Connect Antigravity CLI Auth" or "Open Sandbox Shell" above, then type directly here.\x1b[0m'
+    );
+  }
+
+  function syncResizeToSandbox(immediate = false) {
+    if (!xterm || !fitAddon) return;
+    try {
+      fitAddon.fit();
+      termCols = xterm.cols;
+      termRows = xterm.rows;
+    } catch {
+      return;
+    }
+
+    if (!isReachable) return;
+
+    const send = () => {
+      if (!xterm) return;
+      void api.resizeTerminal(xterm.cols, xterm.rows).catch(() => {});
+    };
+
+    if (resizeTimer) {
+      clearTimeout(resizeTimer);
+      resizeTimer = null;
+    }
+    if (immediate) {
+      send();
+    } else {
+      resizeTimer = setTimeout(send, 150);
     }
   }
 
-  async function loadStatus(silent = false) {
-    if (!silent) {
-      if (status) refreshing = true;
-      else loading = true;
+  async function flushInputQueue() {
+    if (flushingInput || !pendingInput) return;
+    flushingInput = true;
+    try {
+      while (pendingInput) {
+        const chunk = pendingInput;
+        pendingInput = '';
+        try {
+          await api.sendTerminalInput(chunk);
+        } catch (err) {
+          actionError = err instanceof Error ? err.message : 'Failed to send keystrokes to terminal.';
+          pendingInput = '';
+          break;
+        }
+      }
+    } finally {
+      flushingInput = false;
     }
+  }
+
+  function enqueueInput(data: string) {
+    if (!isRunning) {
+      actionError = 'Start a session above first before typing in the terminal.';
+      return;
+    }
+    actionError = null;
+    pendingInput += data;
+    void flushInputQueue();
+  }
+
+  function disconnectStream() {
+    if (terminalEs) {
+      terminalEs.close();
+      terminalEs = null;
+    }
+    streamConnected = false;
+  }
+
+  function connectStream() {
+    disconnectStream();
+    if (!antigravityEnabled) return;
+
+    const es = new EventSource('/api/antigravity/terminal/stream', { withCredentials: true });
+    terminalEs = es;
+
+    es.onopen = () => {
+      streamConnected = true;
+    };
+
+    es.addEventListener('replay', (ev) => {
+      try {
+        const payload = JSON.parse((ev as MessageEvent).data) as {
+          rawOutput?: string;
+          status?: TerminalStatusSnapshot;
+        };
+        if (payload.status) {
+          status = { ...payload.status, output: status?.output ?? '' };
+        }
+        if (xterm) {
+          xterm.reset();
+          if (payload.rawOutput) {
+            xterm.write(payload.rawOutput);
+          } else {
+            writeIdleHint();
+          }
+        }
+        streamConnected = true;
+        loading = false;
+        syncResizeToSandbox(true);
+      } catch {
+        // Ignore malformed SSE event
+      }
+    });
+
+    es.addEventListener('reset', (ev) => {
+      try {
+        const payload = JSON.parse((ev as MessageEvent).data) as {
+          rawOutput?: string;
+          status?: TerminalStatusSnapshot;
+        };
+        if (payload.status) {
+          status = { ...payload.status, output: status?.output ?? '' };
+        }
+        if (xterm) {
+          xterm.reset();
+          if (payload.rawOutput) {
+            xterm.write(payload.rawOutput);
+          } else {
+            writeIdleHint();
+          }
+        }
+      } catch {
+        // Ignore malformed SSE event
+      }
+    });
+
+    es.addEventListener('chunk', (ev) => {
+      try {
+        const payload = JSON.parse((ev as MessageEvent).data) as { data?: string };
+        if (payload.data && xterm) {
+          xterm.write(payload.data);
+        }
+      } catch {
+        // Ignore malformed SSE event
+      }
+    });
+
+    es.addEventListener('meta', (ev) => {
+      try {
+        const nextMeta = JSON.parse((ev as MessageEvent).data) as TerminalStatusSnapshot;
+        status = { ...nextMeta, output: status?.output ?? '' };
+      } catch {
+        // Ignore malformed SSE event
+      }
+    });
+
+    es.addEventListener('bridge_error', (ev) => {
+      try {
+        const payload = JSON.parse((ev as MessageEvent).data) as { bridgeError?: string };
+        streamConnected = false;
+        if (status) {
+          status = {
+            ...status,
+            bridgeReachable: false,
+            bridgeError: payload.bridgeError || 'Terminal stream unavailable.'
+          };
+        }
+      } catch {
+        // Ignore parse error
+      }
+    });
+
+    es.onerror = () => {
+      streamConnected = false;
+    };
+  }
+
+  async function loadStatus() {
+    if (status) refreshing = true;
+    else loading = true;
     fetchError = null;
     try {
-      const prevLen = status?.output.length ?? 0;
       const next = await api.getTerminalStatus();
       status = next;
-      if (next.output.length !== prevLen) {
-        await scrollOutputToBottom();
+      if (next.bridgeReachable && !terminalEs) {
+        connectStream();
       }
     } catch (err) {
       fetchError = err instanceof Error ? err.message : 'Failed to reach sandbox terminal API.';
@@ -109,6 +290,7 @@
       status = res.terminalStatus;
       if (res.terminalStatus.bridgeReachable) {
         actionNotice = `Connected automatically to sandbox bridge (${res.config.antigravity.endpoint}).`;
+        connectStream();
       } else {
         actionError =
           res.terminalStatus.bridgeError ||
@@ -126,17 +308,28 @@
     actionError = null;
     actionNotice = null;
     try {
-      status = await api.startTerminal(mode);
+      if (fitAddon && xterm) {
+        try {
+          fitAddon.fit();
+          termCols = xterm.cols;
+          termRows = xterm.rows;
+        } catch {
+          // Ignore fit failure
+        }
+      }
+      if (!terminalEs) {
+        connectStream();
+      }
+      status = await api.startTerminal(mode, undefined, termCols, termRows);
       if (mode === 'gemini_auth') {
         actionNotice =
-          'Antigravity CLI (agy) interactive auth started in Remote SSH OAuth mode. Select Google OAuth if prompted, open the detected URL, and paste the verification code below.';
+          'Antigravity CLI (agy) started in Remote SSH OAuth mode. Type or use Arrow keys + Enter directly inside the terminal below.';
       } else if (mode === 'gemini_cli') {
-        actionNotice = 'Antigravity CLI (agy) interactive session started inside the sandbox.';
+        actionNotice = 'Antigravity CLI (agy) started. Click inside the terminal to interact directly.';
       } else {
-        actionNotice = 'Sandbox shell started inside the container workspace.';
+        actionNotice = 'Sandbox shell started. Type commands directly inside the terminal below.';
       }
-      await scrollOutputToBottom();
-      commandInputEl?.focus();
+      focusTerminal();
     } catch (err) {
       actionError = err instanceof Error ? err.message : 'Failed to start terminal session.';
     } finally {
@@ -163,37 +356,14 @@
     actionError = null;
     try {
       status = await api.clearTerminal();
+      xterm?.reset();
+      if (!isRunning) writeIdleHint();
+      focusTerminal();
     } catch (err) {
       actionError = err instanceof Error ? err.message : 'Failed to clear terminal output.';
     } finally {
       busyAction = null;
     }
-  }
-
-  async function sendRawInput(raw: string, notice?: string) {
-    if (!isRunning) {
-      actionError = 'Start a terminal session first before sending input.';
-      return;
-    }
-    busyAction = 'input';
-    actionError = null;
-    try {
-      status = await api.sendTerminalInput(raw);
-      if (notice) actionNotice = notice;
-      await scrollOutputToBottom();
-    } catch (err) {
-      actionError = err instanceof Error ? err.message : 'Failed to send input to terminal.';
-    } finally {
-      busyAction = null;
-    }
-  }
-
-  async function handleCommandSubmit(event: SubmitEvent) {
-    event.preventDefault();
-    const payload = commandInput;
-    commandInput = '';
-    await sendRawInput(`${payload}\r`);
-    commandInputEl?.focus();
   }
 
   async function handleAuthCodeSubmit(event: SubmitEvent) {
@@ -204,7 +374,21 @@
       return;
     }
     authCodeInput = '';
-    await sendRawInput(`${code}\r`, 'Verification code sent to Antigravity CLI.');
+    enqueueInput(`${code}\r`);
+    actionNotice = 'Verification code sent to Antigravity CLI.';
+    focusTerminal();
+  }
+
+  async function handlePasteClipboard() {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text) {
+        enqueueInput(text);
+        focusTerminal();
+      }
+    } catch {
+      actionError = 'Clipboard read blocked by browser. Click inside the terminal and press Ctrl+V / Cmd+V.';
+    }
   }
 
   async function handleCopyAuthUrl() {
@@ -220,17 +404,92 @@
     }
   }
 
+  function sendQuickKey(seq: string) {
+    enqueueInput(seq);
+    focusTerminal();
+  }
+
   onMount(() => {
-    void loadStatus();
-    const timer = setInterval(() => {
-      if (status?.running || status?.authUrl === null) {
-        if (status?.running) {
-          void loadStatus(true);
-        }
+    const term = new XTerm({
+      cursorBlink: true,
+      cursorStyle: 'bar',
+      fontFamily: "'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace",
+      fontSize: 13,
+      lineHeight: 1.35,
+      scrollback: 3000,
+      convertEol: false,
+      theme: {
+        background: '#0d1117',
+        foreground: '#e6edf3',
+        cursor: '#f58231',
+        cursorAccent: '#0d1117',
+        selectionBackground: 'rgba(245, 130, 49, 0.32)',
+        black: '#161b22',
+        red: '#f87171',
+        green: '#4ade80',
+        yellow: '#fbbf24',
+        blue: '#60a5fa',
+        magenta: '#c084fc',
+        cyan: '#22d3ee',
+        white: '#e6edf3',
+        brightBlack: '#6e7681',
+        brightRed: '#fca5a5',
+        brightGreen: '#86efac',
+        brightYellow: '#fde047',
+        brightBlue: '#93c5fd',
+        brightMagenta: '#d8b4fe',
+        brightCyan: '#67e8f9',
+        brightWhite: '#ffffff'
       }
-    }, 700);
+    });
+
+    const fit = new FitAddon();
+    term.loadAddon(fit);
+    xterm = term;
+    fitAddon = fit;
+
+    if (terminalHostEl) {
+      term.open(terminalHostEl);
+      try {
+        fit.fit();
+        termCols = term.cols;
+        termRows = term.rows;
+      } catch {
+        // Ignore initial fit error
+      }
+      writeIdleHint();
+    }
+
+    const dataDisposable = term.onData((data) => {
+      enqueueInput(data);
+    });
+
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' && terminalHostEl
+        ? new ResizeObserver(() => {
+            syncResizeToSandbox(false);
+          })
+        : null;
+    if (resizeObserver && terminalHostEl) {
+      resizeObserver.observe(terminalHostEl);
+    }
+
+    const onFramePointerDown = () => {
+      term.focus();
+    };
+    terminalFrameEl?.addEventListener('pointerdown', onFramePointerDown);
+
+    void loadStatus();
+
     return () => {
-      clearInterval(timer);
+      terminalFrameEl?.removeEventListener('pointerdown', onFramePointerDown);
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeObserver?.disconnect();
+      dataDisposable.dispose();
+      disconnectStream();
+      term.dispose();
+      xterm = null;
+      fitAddon = null;
     };
   });
 </script>
@@ -250,18 +509,21 @@
           {/if}
         </div>
         <p class="section-desc">
-          Run interactive Antigravity CLI (agy) authentication or sandbox shell commands directly inside the isolated container without exposing host root.
+          Interactive PTY terminal inside the isolated container. Click directly on the terminal screen to type commands, navigate menus, and complete Google OAuth.
         </p>
       </div>
 
       <button
         type="button"
         class="btn btn-ghost btn-sm min-h-11 gap-1.5"
-        onclick={() => loadStatus(false)}
+        onclick={() => {
+          void loadStatus();
+          if (antigravityEnabled) connectStream();
+        }}
         disabled={refreshing || loading}
       >
         <RefreshCw size={15} class={refreshing ? 'animate-spin' : ''} />
-        <span>Refresh</span>
+        <span>Reconnect</span>
       </button>
     </div>
 
@@ -346,7 +608,7 @@
         type="button"
         class="btn btn-ghost min-h-11 gap-1.5"
         onclick={handleClear}
-        disabled={!isReachable || busyAction !== null || !status?.output}
+        disabled={!isReachable || busyAction !== null}
       >
         <Trash2 size={15} />
         <span>Clear</span>
@@ -366,8 +628,8 @@
           <div class="stat-val mono">{status.agyBinAvailable ? 'Installed' : 'Missing'}</div>
         </div>
         <div class="stat-tile">
-          <div class="stat-label">Fallback Gemini CLI</div>
-          <div class="stat-val mono">{status.geminiBinAvailable ? 'Installed' : 'Not installed'}</div>
+          <div class="stat-label">PTY Stream</div>
+          <div class="stat-val mono">{streamConnected ? `Live (${termCols}x${termRows})` : 'Standby'}</div>
         </div>
         <div class="stat-tile">
           <div class="stat-label">Process PID</div>
@@ -391,7 +653,7 @@
             <h3 class="font-semibold text-sm">Google OAuth Login Link Detected</h3>
           </div>
           <p class="text-xs text-secondary">
-            Step 1: Open the Google authorization page in a new tab and sign in. Step 2: Copy the alphanumeric authorization code shown by Google and paste it below to send directly to Antigravity CLI (agy).
+            Step 1: Open the Google authorization page in a new tab and sign in. Step 2: Copy the alphanumeric authorization code shown by Google and paste it below (or directly in the terminal).
           </p>
         </div>
 
@@ -446,13 +708,14 @@
     </div>
   {/if}
 
-  <!-- Live Terminal Output & Interactive Stdin -->
-  <div class="panel space-y-3">
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <div class="flex flex-wrap items-center gap-2">
-        <h3 class="font-semibold text-sm">Live Terminal Output</h3>
+  <!-- Direct Interactive xterm.js Terminal -->
+  <div class="panel p-0 overflow-hidden">
+    <div class="terminal-topbar">
+      <div class="flex flex-wrap items-center gap-2 min-w-0">
+        <Terminal size={15} class="text-primary shrink-0" />
+        <span class="font-semibold text-xs">Interactive PTY</span>
         {#if status?.command}
-          <span class="text-xs mono text-secondary truncate max-w-[260px] sm:max-w-[460px]" title={status.command}>
+          <span class="text-xs mono text-secondary truncate max-w-[220px] sm:max-w-[420px]" title={status.command}>
             $ {status.command}
           </span>
         {/if}
@@ -463,105 +726,104 @@
         {/if}
       </div>
 
-      <label class="inline-flex items-center gap-2 text-xs text-secondary cursor-pointer min-h-9">
-        <input type="checkbox" class="checkbox checkbox-xs" bind:checked={autoScroll} />
-        <span>Auto-scroll</span>
-      </label>
+      <span class="text-xs text-secondary hidden sm:inline">
+        Click inside terminal to type directly (Ctrl+V / Cmd+V to paste)
+      </span>
     </div>
 
-    <pre
-      bind:this={terminalOutputEl}
-      class="terminal-screen mono"
-      aria-live="polite"
-      aria-label="Sandbox terminal output"
-    >{status?.output?.trim()
-      ? status.output
-      : 'No terminal output yet.\nClick "Connect Antigravity CLI Auth" to log in with Google inside the sandbox, or open a Sandbox Shell.'}</pre>
+    <div
+      bind:this={terminalFrameEl}
+      class="xterm-frame"
+      aria-label="Interactive Antigravity sandbox terminal"
+    >
+      <div bind:this={terminalHostEl} class="xterm-host"></div>
+    </div>
 
-    <form class="flex flex-col sm:flex-row gap-2" onsubmit={handleCommandSubmit}>
-      <label for="sandbox-stdin-input" class="sr-only">Terminal command or interactive input</label>
-      <input
-        id="sandbox-stdin-input"
-        bind:this={commandInputEl}
-        type="text"
-        class="input input-bordered flex-1 min-h-11 mono text-sm"
-        bind:value={commandInput}
-        placeholder={isRunning
-          ? 'Type a command or prompt response and press Enter...'
-          : 'Start a session above to send interactive input'}
-        disabled={!isRunning}
-        autocomplete="off"
-        spellcheck="false"
-      />
-
-      <div class="flex flex-wrap items-center gap-2">
-        <button
-          type="submit"
-          class="btn btn-primary min-h-11 gap-1.5 flex-1 sm:flex-none"
-          disabled={!isRunning || busyAction !== null}
-        >
-          <Send size={15} />
-          <span>Send</span>
-        </button>
-
+    <!-- Compact touch / TUI shortcut bar (no separate text input) -->
+    <div class="terminal-footer">
+      <div class="flex flex-wrap items-center gap-1.5">
         <button
           type="button"
-          class="btn btn-outline min-h-11 gap-1.5"
-          onclick={() => sendRawInput('\r')}
-          disabled={!isRunning || busyAction !== null}
-          title="Send Enter key"
+          class="btn btn-ghost btn-xs min-h-9 min-w-9 mono"
+          onclick={() => sendQuickKey('\x1b[A')}
+          disabled={!isRunning}
+          aria-label="Send Arrow Up"
+          title="Arrow Up"
         >
-          <CornerDownLeft size={15} />
+          <ArrowUp size={14} />
+        </button>
+        <button
+          type="button"
+          class="btn btn-ghost btn-xs min-h-9 min-w-9 mono"
+          onclick={() => sendQuickKey('\x1b[B')}
+          disabled={!isRunning}
+          aria-label="Send Arrow Down"
+          title="Arrow Down"
+        >
+          <ArrowDown size={14} />
+        </button>
+        <button
+          type="button"
+          class="btn btn-ghost btn-xs min-h-9 px-2.5 mono"
+          onclick={() => sendQuickKey('\r')}
+          disabled={!isRunning}
+          title="Send Enter"
+        >
+          <CornerDownLeft size={13} />
           <span>Enter</span>
         </button>
-
         <button
           type="button"
-          class="btn btn-outline min-h-11 min-w-11 px-2.5"
-          onclick={() => sendRawInput('\x1b[A')}
-          disabled={!isRunning || busyAction !== null}
-          aria-label="Send Arrow Up key"
-          title="Arrow Up (menu navigation)"
+          class="btn btn-ghost btn-xs min-h-9 px-2.5 mono"
+          onclick={() => sendQuickKey('\t')}
+          disabled={!isRunning}
+          title="Send Tab"
         >
-          <ArrowUp size={15} />
+          Tab
         </button>
-
         <button
           type="button"
-          class="btn btn-outline min-h-11 min-w-11 px-2.5"
-          onclick={() => sendRawInput('\x1b[B')}
-          disabled={!isRunning || busyAction !== null}
-          aria-label="Send Arrow Down key"
-          title="Arrow Down (menu navigation)"
-        >
-          <ArrowDown size={15} />
-        </button>
-
-        <button
-          type="button"
-          class="btn btn-outline min-h-11 mono text-xs"
-          onclick={() => sendRawInput('\x1b')}
-          disabled={!isRunning || busyAction !== null}
-          title="Send Escape key"
+          class="btn btn-ghost btn-xs min-h-9 px-2.5 mono"
+          onclick={() => sendQuickKey('\x1b')}
+          disabled={!isRunning}
+          title="Send Escape"
         >
           Esc
         </button>
-
         <button
           type="button"
-          class="btn btn-outline btn-warning min-h-11 mono text-xs"
-          onclick={() => sendRawInput('\x03', 'Sent Ctrl+C interrupt.')}
-          disabled={!isRunning || busyAction !== null}
-          title="Send Ctrl+C interrupt signal"
+          class="btn btn-ghost btn-xs min-h-9 px-2.5 gap-1"
+          onclick={handlePasteClipboard}
+          disabled={!isRunning}
+          title="Paste clipboard into terminal"
+        >
+          <ClipboardPaste size={13} />
+          <span>Paste</span>
+        </button>
+        <button
+          type="button"
+          class="btn btn-ghost btn-xs min-h-9 px-2.5 mono text-warning"
+          onclick={() => sendQuickKey('\x03')}
+          disabled={!isRunning}
+          title="Send Ctrl+C interrupt"
         >
           Ctrl+C
         </button>
+        <button
+          type="button"
+          class="btn btn-ghost btn-xs min-h-9 px-2.5 mono"
+          onclick={() => sendQuickKey('\x04')}
+          disabled={!isRunning}
+          title="Send Ctrl+D (EOF / exit)"
+        >
+          Ctrl+D
+        </button>
       </div>
-    </form>
 
-    <p class="text-xs text-secondary">
-      Credentials created by Antigravity CLI (agy) login are stored inside the persistent sandbox volume (<span class="mono">/home/agent/.gemini</span>) and survive container restarts on Dokploy.
-    </p>
+      <span class="text-xs text-secondary">
+        Auth credentials persist in <span class="mono">/home/agent/.gemini</span>
+      </span>
+    </div>
   </div>
 </section>
 
@@ -610,19 +872,44 @@
     color: var(--text-primary);
   }
 
-  .terminal-screen {
-    margin: 0;
-    min-height: 280px;
-    max-height: 460px;
-    overflow: auto;
-    padding: 14px 16px;
-    border-radius: 10px;
-    border: 1px solid var(--border-subtle);
-    background: #101418;
-    color: #e8eef4;
-    font-size: 12.5px;
-    line-height: 1.55;
-    white-space: pre-wrap;
-    word-break: break-word;
+  .terminal-topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border-subtle);
+    background: var(--bg-subtle);
+  }
+
+  .xterm-frame {
+    background: #0d1117;
+    padding: 10px 12px;
+    cursor: text;
+    width: 100%;
+    overflow: hidden;
+  }
+
+  .xterm-host {
+    width: 100%;
+    height: 460px;
+  }
+
+  @media (min-width: 1280px) {
+    .xterm-host {
+      height: 540px;
+    }
+  }
+
+  .terminal-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
+    border-top: 1px solid var(--border-subtle);
+    background: var(--bg-subtle);
   }
 </style>
