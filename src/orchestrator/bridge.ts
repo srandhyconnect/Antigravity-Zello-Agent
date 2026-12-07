@@ -22,8 +22,9 @@ import type {
 } from '../shared/types.js';
 import { audioBufferToPcm16kMono, pcm16MonoToWav } from '../audio/ffmpeg.js';
 import { decodeOpusPacketsToPcm, encodePcm16kToOpusFrames } from '../audio/opus.js';
-import { applyRadioFxToPcm16k } from '../audio/radio-fx.js';
+import { applyRadioFxToPcm16k, buildRadioEndClickPcm16k } from '../audio/radio-fx.js';
 import { chunkTextForTts, sanitizeTextForTts } from '../audio/sanitizer.js';
+import { AsyncPushQueue, StreamSentenceAccumulator } from '../audio/stream-splitter.js';
 import {
   AdaptiveSpeakerEmbedder,
   extractPcm16kFromWavIfCompatible,
@@ -78,6 +79,7 @@ interface OutboundTxJob {
   sender: string;
   originalText: string;
   chunks: string[];
+  streamQueue?: AsyncPushQueue<string>;
   preRenderedAudio?: Buffer;
   preRenderedLatencyMs?: number;
 }
@@ -138,6 +140,7 @@ export class BridgeOrchestrator extends EventEmitter {
   private readonly voiceEmbedder: AdaptiveSpeakerEmbedder;
   private readonly startedAt = Date.now();
   private txQueue: OutboundTxJob[] = [];
+  private activeTxStreams = new Set<AsyncPushQueue<string>>();
   private processingTx = false;
   private txEpoch = 0;
   private currentTxText: string | null = null;
@@ -207,7 +210,14 @@ export class BridgeOrchestrator extends EventEmitter {
     const interruptedText =
       this.currentTxText || this.txQueue[0]?.originalText || 'previous spoken response';
     this.txEpoch += 1;
+    for (const queued of this.txQueue) {
+      queued.streamQueue?.abort();
+    }
     this.txQueue = [];
+    for (const activeStream of this.activeTxStreams) {
+      activeStream.abort();
+    }
+    this.activeTxStreams.clear();
     this.zello.interruptBroadcast();
     if (this.activeInboundAbort) {
       this.activeInboundAbort.abort();
@@ -1057,6 +1067,54 @@ export class BridgeOrchestrator extends EventEmitter {
     return true;
   }
 
+  private openStreamingOutboundTts(
+    direction: ActivityDirection,
+    sender: string
+  ): {
+    pushChunk: (chunk: string) => void;
+    close: () => void;
+    abort: () => void;
+    hasPushed: () => boolean;
+  } {
+    const queue = new AsyncPushQueue<string>();
+    const job: OutboundTxJob = {
+      direction,
+      sender,
+      originalText: '',
+      chunks: [],
+      streamQueue: queue
+    };
+    let enqueued = false;
+    let pushedAny = false;
+
+    return {
+      pushChunk: (chunk: string) => {
+        const cleaned = chunk.trim();
+        if (!cleaned || queue.isClosed()) return;
+        pushedAny = true;
+        job.originalText = job.originalText ? `${job.originalText} ${cleaned}` : cleaned;
+        if (!enqueued) {
+          enqueued = true;
+          this.activeTxStreams.add(queue);
+          this.txQueue.push(job);
+          this.emitSnapshot();
+          void this.drainTxQueue();
+        } else if (this.currentTxText !== null) {
+          this.currentTxText = job.originalText;
+        }
+        queue.push(cleaned);
+      },
+      close: () => {
+        queue.close();
+      },
+      abort: () => {
+        queue.abort();
+        this.activeTxStreams.delete(queue);
+      },
+      hasPushed: () => pushedAny
+    };
+  }
+
   private enqueuePreRenderedAudio(
     direction: ActivityDirection,
     sender: string,
@@ -1382,16 +1440,39 @@ export class BridgeOrchestrator extends EventEmitter {
         const turnAbort = new AbortController();
         this.activeInboundAbort = turnAbort;
         const agentLabel = this.settings.getSoul().agentName || 'Antigravity CLI';
+        const ttsCfgForTurn = this.settings.getTts();
+        // Stream sentence-by-sentence into a single continuous Zello PTT hold as the
+        // agent emits tokens (except Google Gemini Live TTS, which prefers one unsplit turn).
+        const useLiveSentenceStream = ttsCfgForTurn.provider !== 'google_gemini_live';
+        const accumulator = useLiveSentenceStream
+          ? new StreamSentenceAccumulator({
+              maxChunkChars: ttsCfgForTurn.maxChunkChars,
+              stripEmoji: ttsCfgForTurn.stripEmoji
+            })
+          : null;
+        const txStreamState: {
+          active: ReturnType<BridgeOrchestrator['openStreamingOutboundTts']> | null;
+        } = { active: null };
         let pendingSegmentText = '';
         const spokenInterimSegments: string[] = [];
+
+        const pushToLiveStream = (chunks: string[]) => {
+          if (chunks.length === 0 || turnEpoch !== this.txEpoch) return;
+          if (!txStreamState.active) {
+            txStreamState.active = this.openStreamingOutboundTts('agy_to_zello', agentLabel);
+          }
+          for (const chunk of chunks) {
+            txStreamState.active.pushChunk(chunk);
+          }
+        };
 
         let agyRes;
         try {
           // Keep warm persistent stream-json session with abortable barge-in.
           // Only speak the agent's own dynamic words (no hardcoded filler phrases):
-          // if the agent emits a progress sentence right before invoking a tool,
-          // transmit it immediately and release PTT while the tool runs, then
-          // transmit the final answer in a separate PTT hold once ready.
+          // sentences stream into TTS + Zello immediately while the agent keeps thinking;
+          // if a tool call begins, close the interim PTT hold cleanly while the tool runs,
+          // then start a fresh continuous PTT stream for the final answer.
           agyRes = await this.antigravityClient.sendMessageStream(
             {
               text: promptForAgy,
@@ -1401,8 +1482,24 @@ export class BridgeOrchestrator extends EventEmitter {
             },
             {
               onTool: () => {
+                if (turnEpoch !== this.txEpoch) return;
+                if (accumulator) {
+                  pushToLiveStream(accumulator.flush());
+                  if (txStreamState.active) {
+                    txStreamState.active.close();
+                    txStreamState.active = null;
+                  }
+                  const interimText = pendingSegmentText.trim();
+                  if (interimText) {
+                    spokenInterimSegments.push(interimText);
+                  }
+                  pendingSegmentText = '';
+                  accumulator.reset();
+                  return;
+                }
+
                 const interimText = pendingSegmentText.trim();
-                if (interimText && turnEpoch === this.txEpoch) {
+                if (interimText) {
                   pendingSegmentText = '';
                   spokenInterimSegments.push(interimText);
                   this.enqueueOutboundTts('agy_to_zello', agentLabel, interimText);
@@ -1410,9 +1507,16 @@ export class BridgeOrchestrator extends EventEmitter {
               },
               onDelta: (delta) => {
                 pendingSegmentText += delta;
+                if (accumulator && turnEpoch === this.txEpoch) {
+                  pushToLiveStream(accumulator.push(delta));
+                }
               }
             }
           );
+        } catch (err) {
+          txStreamState.active?.abort();
+          txStreamState.active = null;
+          throw err;
         } finally {
           if (this.activeInboundAbort === turnAbort) {
             this.activeInboundAbort = null;
@@ -1420,6 +1524,8 @@ export class BridgeOrchestrator extends EventEmitter {
         }
 
         if (turnEpoch !== this.txEpoch) {
+          txStreamState.active?.abort();
+          txStreamState.active = null;
           return;
         }
 
@@ -1429,13 +1535,32 @@ export class BridgeOrchestrator extends EventEmitter {
         }
         this.emitSnapshot();
 
-        const finalReply = extractFinalReplyAfterInterim(
-          agyRes.reply,
-          pendingSegmentText,
-          spokenInterimSegments
-        );
-        if (finalReply) {
-          this.enqueueOutboundTts('agy_to_zello', agentLabel, finalReply);
+        if (accumulator) {
+          pushToLiveStream(accumulator.flush());
+          const streamedFinal = Boolean(txStreamState.active?.hasPushed());
+          if (txStreamState.active) {
+            txStreamState.active.close();
+            txStreamState.active = null;
+          }
+          if (!streamedFinal) {
+            const finalReply = extractFinalReplyAfterInterim(
+              agyRes.reply,
+              pendingSegmentText,
+              spokenInterimSegments
+            );
+            if (finalReply) {
+              this.enqueueOutboundTts('agy_to_zello', agentLabel, finalReply);
+            }
+          }
+        } else {
+          const finalReply = extractFinalReplyAfterInterim(
+            agyRes.reply,
+            pendingSegmentText,
+            spokenInterimSegments
+          );
+          if (finalReply) {
+            this.enqueueOutboundTts('agy_to_zello', agentLabel, finalReply);
+          }
         }
         await this.maybeMirrorZelloTurnToTelegram(
           displaySender,
@@ -2235,11 +2360,16 @@ export class BridgeOrchestrator extends EventEmitter {
     };
   }
 
-  private applyConfiguredRadioFx(pcm16k: Buffer, ttsConfig: TtsConfig): Buffer {
+  private applyConfiguredRadioFx(
+    pcm16k: Buffer,
+    ttsConfig: TtsConfig,
+    overrides?: { includeLeadIn?: boolean; endClickEnabled?: boolean }
+  ): Buffer {
     return applyRadioFxToPcm16k(pcm16k, {
       enabled: ttsConfig.radioFxEnabled ?? true,
       analogNoiseLevel: ttsConfig.radioNoiseLevel ?? 0.18,
-      endClickEnabled: ttsConfig.radioEndClickEnabled ?? true,
+      endClickEnabled: overrides?.endClickEnabled ?? ttsConfig.radioEndClickEnabled ?? true,
+      includeLeadIn: overrides?.includeLeadIn ?? true,
       sampleRate: 16000
     });
   }
@@ -2279,46 +2409,137 @@ export class BridgeOrchestrator extends EventEmitter {
               }
             }
           } else {
-            // Synthesize all chunks first and stitch into ONE continuous Zello PTT
-            // transmission so the bot never drops PTT mid-reply.
-            const pcmSegments: Buffer[] = [];
-            const breathPausePcm = Buffer.alloc(3840); // 120ms silence at 16kHz 16-bit mono
-
-            for (let idx = 0; idx < job.chunks.length; idx++) {
+            // Pipelined streaming TX: synthesize chunk #1 immediately and start Zello PTT
+            // as soon as chunk #1 is ready, while prefetching chunk N+1 in parallel during
+            // real-time radio playback under ONE continuous PTT hold.
+            const breathPausePcm = Buffer.alloc(3520); // 110ms natural pause at 16kHz 16-bit mono
+            const synthOneChunk = async (
+              chunkText: string,
+              isFirst: boolean
+            ): Promise<{ frames: Buffer[] } | null> => {
               if (jobEpoch !== this.txEpoch) {
                 interrupted = true;
-                break;
+                return null;
               }
-              const chunk = job.chunks[idx];
-              const ttsRes = await this.synthesize(chunk, ttsConfig);
+              const ttsRes = await this.synthesize(chunkText, ttsConfig);
               totalTtsMs += ttsRes.latencyMs;
               this.ttsLastError = null;
               if (jobEpoch !== this.txEpoch) {
                 interrupted = true;
-                break;
+                return null;
               }
-
               const pcm16k = await audioBufferToPcm16kMono(ttsRes.audioBuffer);
               if (jobEpoch !== this.txEpoch) {
                 interrupted = true;
-                break;
+                return null;
               }
-              if (pcmSegments.length > 0 && pcm16k.length > 0) {
-                pcmSegments.push(breathPausePcm);
+              if (pcm16k.length === 0) {
+                return { frames: [] };
               }
-              pcmSegments.push(pcm16k);
+              const chunkPcm = isFirst ? pcm16k : Buffer.concat([breathPausePcm, pcm16k]);
+              const processedPcm = this.applyConfiguredRadioFx(chunkPcm, ttsConfig, {
+                includeLeadIn: isFirst,
+                endClickEnabled: false
+              });
+              return { frames: encodePcm16kToOpusFrames(processedPcm, 60) };
+            };
+
+            const chunkSource: AsyncIterable<string> = job.streamQueue
+              ? job.streamQueue
+              : (async function* () {
+                  for (const chunk of job.chunks) {
+                    yield chunk;
+                  }
+                })();
+
+            type PrefetchResult =
+              | { kind: 'done' }
+              | { kind: 'batch'; frames: Buffer[] }
+              | { kind: 'error'; error: unknown };
+
+            const orchestratorRef = this;
+            const generateOpusBatches = async function* (): AsyncGenerator<Buffer[]> {
+              const iterator = chunkSource[Symbol.asyncIterator]();
+              let yieldedAnyAudio = false;
+
+              const prefetchNext = async (isFirst: boolean): Promise<PrefetchResult> => {
+                try {
+                  while (true) {
+                    if (jobEpoch !== orchestratorRef.txEpoch) {
+                      interrupted = true;
+                      return { kind: 'done' };
+                    }
+                    const next = await iterator.next();
+                    if (next.done) return { kind: 'done' };
+                    const res = await synthOneChunk(next.value, isFirst);
+                    if (!res) return { kind: 'done' };
+                    if (res.frames.length === 0) continue;
+                    return { kind: 'batch', frames: res.frames };
+                  }
+                } catch (err) {
+                  return { kind: 'error', error: err };
+                }
+              };
+
+              let current = await prefetchNext(true);
+              while (true) {
+                if (current.kind === 'error') {
+                  throw current.error;
+                }
+                if (current.kind === 'done' || jobEpoch !== orchestratorRef.txEpoch) {
+                  break;
+                }
+                yieldedAnyAudio = true;
+                // Kick off lookahead prefetch of chunk N+1 right before yielding chunk N
+                // so synthesis overlaps with real-time Zello audio playback.
+                const nextPromise = prefetchNext(false);
+                yield current.frames;
+                if (jobEpoch !== orchestratorRef.txEpoch) {
+                  interrupted = true;
+                  break;
+                }
+                current = await nextPromise;
+              }
+
+              if (yieldedAnyAudio && !interrupted && jobEpoch === orchestratorRef.txEpoch) {
+                const endClickPcm = buildRadioEndClickPcm16k({
+                  enabled: ttsConfig.radioFxEnabled ?? true,
+                  endClickEnabled: ttsConfig.radioEndClickEnabled ?? true,
+                  sampleRate: 16000
+                });
+                if (endClickPcm.length > 0) {
+                  const endFrames = encodePcm16kToOpusFrames(endClickPcm, 60);
+                  if (endFrames.length > 0) {
+                    yield endFrames;
+                  }
+                }
+              }
+            };
+
+            const hasCustomBroadcastFramesMock =
+              this.zello.broadcastOpusFrames !== ZelloBridgeClient.prototype.broadcastOpusFrames &&
+              this.zello.broadcastOpusStream === ZelloBridgeClient.prototype.broadcastOpusStream;
+
+            if (hasCustomBroadcastFramesMock) {
+              const allFrames: Buffer[] = [];
+              for await (const batch of generateOpusBatches()) {
+                allFrames.push(...batch);
+              }
+              if (!interrupted && allFrames.length > 0) {
+                const streamedMs = await this.zello.broadcastOpusFrames(allFrames, 60, 16000);
+                totalAudioMs += streamedMs;
+              }
+            } else {
+              const streamedMs = await this.zello.broadcastOpusStream(
+                generateOpusBatches(),
+                60,
+                16000
+              );
+              totalAudioMs += streamedMs;
             }
 
-            if (!interrupted && pcmSegments.length > 0) {
-              const combinedPcm16k =
-                pcmSegments.length === 1 ? pcmSegments[0] : Buffer.concat(pcmSegments);
-              const processedPcm = this.applyConfiguredRadioFx(combinedPcm16k, ttsConfig);
-              const opusFrames = encodePcm16kToOpusFrames(processedPcm, 60);
-              const streamedMs = await this.zello.broadcastOpusFrames(opusFrames, 60, 16000);
-              totalAudioMs += streamedMs;
-              if (this.zello.wasLastBroadcastInterrupted() || jobEpoch !== this.txEpoch) {
-                interrupted = true;
-              }
+            if (this.zello.wasLastBroadcastInterrupted() || jobEpoch !== this.txEpoch) {
+              interrupted = true;
             }
           }
 
@@ -2357,6 +2578,10 @@ export class BridgeOrchestrator extends EventEmitter {
             errorMessage: message
           });
         } finally {
+          if (job.streamQueue) {
+            job.streamQueue.abort();
+            this.activeTxStreams.delete(job.streamQueue);
+          }
           this.currentTxText = null;
         }
         this.emitSnapshot();

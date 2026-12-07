@@ -53,9 +53,9 @@
   let newRefText = $state('');
   let newDescription = $state('');
   let newAutoTranscribe = $state(false);
-  let newSpeed = $state(1.0);
-  let newNfeStep = $state(28);
-  let newCfgStrength = $state(2.0);
+  let newSpeed = $state(0.95);
+  let newNfeStep = $state(32);
+  let newCfgStrength = $state(2.2);
   let selectedFile = $state<File | null>(null);
   let recordedPreviewUrl = $state<string | null>(null);
   let recording = $state(false);
@@ -77,10 +77,10 @@
 
   // Quick preview synthesis state
   let previewVoiceSlug = $state('');
-  let previewText = $state('Halo, ini hasil kloning suara F5-TTS dari server GPU lokal. Semua sistem terpantau aman.');
-  let previewSpeed = $state(1.0);
-  let previewNfeStep = $state(28);
-  let previewCfgStrength = $state(2.0);
+  let previewText = $state('Halo, ini hasil tes suara dari server GPU lokal. Semua sistem terpantau aman dan siap digunakan.');
+  let previewSpeed = $state(0.95);
+  let previewNfeStep = $state(32);
+  let previewCfgStrength = $state(2.2);
   let previewRemoveSilence = $state(false);
   let previewLoading = $state(false);
   let previewError = $state<string | null>(null);
@@ -559,7 +559,7 @@
           <span>Create Voice Profile (Upload or Record Audio)</span>
         </h3>
         <p class="panel-desc">
-          Upload a clear 5 to 15 second solo voice sample (WAV, MP3, OGG, M4A, WebM) with minimal background noise and provide the exact words spoken.
+          Upload a clear 6 to 11 second solo voice sample (WAV, MP3, OGG, M4A, WebM) with minimal background noise. Longer clips are automatically trimmed at a silence pause to under 11.5 seconds so F5-TTS keeps crisp cadence.
         </p>
       </div>
     </div>

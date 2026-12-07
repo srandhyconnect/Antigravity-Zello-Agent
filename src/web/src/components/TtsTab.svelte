@@ -230,9 +230,9 @@
   let microsoftEdgeRate = $state(0);
   let microsoftEdgePitch = $state(0);
   let microsoftEdgeVolume = $state(0);
-  let f5TtsSpeed = $state(1.0);
-  let f5TtsNfeStep = $state(28);
-  let f5TtsCfgStrength = $state(2.0);
+  let f5TtsSpeed = $state(0.95);
+  let f5TtsNfeStep = $state(32);
+  let f5TtsCfgStrength = $state(2.2);
   let f5TtsRemoveSilence = $state(false);
   let maxChunkChars = $state(450);
   let stripEmoji = $state(true);
@@ -422,9 +422,9 @@
     microsoftEdgeRate = source.microsoftEdgeRate ?? 0;
     microsoftEdgePitch = source.microsoftEdgePitch ?? 0;
     microsoftEdgeVolume = source.microsoftEdgeVolume ?? 0;
-    f5TtsSpeed = source.f5TtsSpeed ?? 1.0;
-    f5TtsNfeStep = source.f5TtsNfeStep ?? 28;
-    f5TtsCfgStrength = source.f5TtsCfgStrength ?? 2.0;
+    f5TtsSpeed = source.f5TtsSpeed ?? 0.95;
+    f5TtsNfeStep = source.f5TtsNfeStep ?? 32;
+    f5TtsCfgStrength = source.f5TtsCfgStrength ?? 2.2;
     f5TtsRemoveSilence = source.f5TtsRemoveSilence ?? false;
     maxChunkChars = source.maxChunkChars;
     stripEmoji = source.stripEmoji;

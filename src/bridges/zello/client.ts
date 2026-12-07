@@ -391,10 +391,26 @@ export class ZelloBridgeClient extends EventEmitter {
   }
 
   async broadcastOpusFrames(frames: Buffer[], frameSizeMs = 60, sampleRate = 16000): Promise<number> {
+    if (frames.length === 0) return 0;
+    async function* singleBatch(): AsyncGenerator<Buffer[]> {
+      yield frames;
+    }
+    return this.broadcastOpusStream(singleBatch(), frameSizeMs, sampleRate);
+  }
+
+  /**
+   * Streams multiple batches of Opus frames over ONE continuous Zello PTT hold (`start_stream` once,
+   * real-time drift-compensated pacing across batches, `stop_stream` once at completion or barge-in).
+   * Defers `start_stream` until the first non-empty batch arrives so PTT never hangs open in silence.
+   */
+  async broadcastOpusStream(
+    frameBatches: AsyncIterable<Buffer[]>,
+    frameSizeMs = 60,
+    sampleRate = 16000
+  ): Promise<number> {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       throw new Error('Cannot broadcast to Zello: WebSocket is not connected.');
     }
-    if (frames.length === 0) return 0;
 
     const codecHeader = encodeZelloCodecHeader({
       sampleRate,
@@ -408,8 +424,27 @@ export class ZelloBridgeClient extends EventEmitter {
 
     let streamId: number | null = null;
     let sentFrames = 0;
+    let streamStartedAt = 0;
 
-    try {
+    const sleepAbortable = (ms: number): Promise<void> =>
+      new Promise((resolve) => {
+        if (abortController.signal.aborted) {
+          resolve();
+          return;
+        }
+        const onAbort = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          abortController.signal.removeEventListener('abort', onAbort);
+          resolve();
+        }, ms);
+        abortController.signal.addEventListener('abort', onAbort, { once: true });
+      });
+
+    const ensureStreamStarted = async (): Promise<number> => {
+      if (streamId !== null) return streamId;
       let startResp: Record<string, unknown>;
       try {
         startResp = await this.sendCommand({
@@ -432,42 +467,80 @@ export class ZelloBridgeClient extends EventEmitter {
 
       streamId = Number(startResp.stream_id);
       this.activeTxStreamId = streamId;
-      const startedAt = Date.now();
+      streamStartedAt = Date.now();
+      return streamId;
+    };
 
-      const sleepAbortable = (ms: number): Promise<void> =>
-        new Promise((resolve) => {
-          if (abortController.signal.aborted) {
-            resolve();
-            return;
-          }
-          const onAbort = () => {
-            clearTimeout(timer);
-            resolve();
-          };
-          const timer = setTimeout(() => {
-            abortController.signal.removeEventListener('abort', onAbort);
-            resolve();
-          }, ms);
-          abortController.signal.addEventListener('abort', onAbort, { once: true });
-        });
-
-      for (let i = 0; i < frames.length; i++) {
+    try {
+      const iterator = frameBatches[Symbol.asyncIterator]();
+      while (true) {
         if (abortController.signal.aborted) {
           this.lastTxInterrupted = true;
           break;
         }
-        if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-          throw new Error('Zello WebSocket closed mid-transmission.');
-        }
-        const packet = packZelloAudioPacket(streamId, i + 1, frames[i]);
-        this.ws.send(packet);
-        sentFrames += 1;
 
-        const targetElapsed = (i + 1) * frameSizeMs;
-        const actualElapsed = Date.now() - startedAt;
-        const delay = targetElapsed - actualElapsed;
-        if (delay > 2) {
-          await sleepAbortable(delay);
+        // Race next batch arrival against barge-in abort so we never hang waiting for upstream TTS
+        const nextPromise = iterator.next();
+        const step = await new Promise<IteratorResult<Buffer[]> | { aborted: true }>((resolve, reject) => {
+          if (abortController.signal.aborted) {
+            resolve({ aborted: true });
+            return;
+          }
+          const onAbort = () => resolve({ aborted: true });
+          abortController.signal.addEventListener('abort', onAbort, { once: true });
+          nextPromise.then(
+            (res) => {
+              abortController.signal.removeEventListener('abort', onAbort);
+              resolve(res);
+            },
+            (err) => {
+              abortController.signal.removeEventListener('abort', onAbort);
+              reject(err);
+            }
+          );
+        });
+
+        if ('aborted' in step) {
+          this.lastTxInterrupted = true;
+          void iterator.return?.().catch(() => {});
+          break;
+        }
+        if (step.done) break;
+
+        const frames = step.value;
+        if (!frames || frames.length === 0) continue;
+
+        const activeId = await ensureStreamStarted();
+        if (abortController.signal.aborted) {
+          this.lastTxInterrupted = true;
+          break;
+        }
+
+        // If upstream TTS paused briefly (underrun > 120ms), re-anchor pacing baseline so we don't burst frames
+        const expectedElapsed = sentFrames * frameSizeMs;
+        const nowElapsed = Date.now() - streamStartedAt;
+        if (nowElapsed - expectedElapsed > frameSizeMs * 2) {
+          streamStartedAt = Date.now() - expectedElapsed;
+        }
+
+        for (let i = 0; i < frames.length; i++) {
+          if (abortController.signal.aborted) {
+            this.lastTxInterrupted = true;
+            break;
+          }
+          if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+            throw new Error('Zello WebSocket closed mid-transmission.');
+          }
+          const packet = packZelloAudioPacket(activeId, sentFrames + 1, frames[i]);
+          this.ws.send(packet);
+          sentFrames += 1;
+
+          const targetElapsed = sentFrames * frameSizeMs;
+          const actualElapsed = Date.now() - streamStartedAt;
+          const delay = targetElapsed - actualElapsed;
+          if (delay > 2) {
+            await sleepAbortable(delay);
+          }
         }
       }
     } finally {

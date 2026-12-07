@@ -27,7 +27,51 @@ function runFfmpeg(args: string[], input: Buffer): Promise<Buffer> {
   });
 }
 
+/**
+ * Fast zero-spawn extraction when input is already 16 kHz, 16-bit signed LE, mono PCM WAV.
+ * Saves ~80-150ms and avoids spawning an ffmpeg process per sentence during live streaming.
+ */
+export function extractFastPcm16kMonoFromWav(input: Buffer): Buffer | null {
+  if (input.length < 44) return null;
+  if (input.toString('ascii', 0, 4) !== 'RIFF' || input.toString('ascii', 8, 12) !== 'WAVE') {
+    return null;
+  }
+
+  let offset = 12;
+  let audioFormat = 0;
+  let numChannels = 0;
+  let sampleRate = 0;
+  let bitsPerSample = 0;
+
+  while (offset + 8 <= input.length) {
+    const chunkId = input.toString('ascii', offset, offset + 4);
+    const chunkSize = input.readUInt32LE(offset + 4);
+    const dataStart = offset + 8;
+    const dataEnd = Math.min(input.length, dataStart + chunkSize);
+
+    if (chunkId === 'fmt ' && chunkSize >= 16 && dataStart + 16 <= input.length) {
+      audioFormat = input.readUInt16LE(dataStart);
+      numChannels = input.readUInt16LE(dataStart + 2);
+      sampleRate = input.readUInt32LE(dataStart + 4);
+      bitsPerSample = input.readUInt16LE(dataStart + 14);
+    } else if (chunkId === 'data') {
+      if (audioFormat === 1 && numChannels === 1 && sampleRate === 16000 && bitsPerSample === 16) {
+        const len = (dataEnd - dataStart) & ~1;
+        return input.subarray(dataStart, dataStart + len);
+      }
+      return null;
+    }
+
+    offset = dataStart + chunkSize + (chunkSize & 1);
+  }
+  return null;
+}
+
 export async function audioBufferToPcm16kMono(input: Buffer): Promise<Buffer> {
+  const fastPcm = extractFastPcm16kMonoFromWav(input);
+  if (fastPcm) {
+    return fastPcm;
+  }
   return runFfmpeg(
     [
       '-hide_banner',

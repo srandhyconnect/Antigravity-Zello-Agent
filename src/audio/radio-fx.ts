@@ -5,6 +5,8 @@ export interface RadioFxOptions {
   analogNoiseLevel?: number;
   /** Append an authentic analog squelch tail + PTT release click at the end of every TX (default: true). */
   endClickEnabled?: boolean;
+  /** Include brief carrier lead-in & mic-open tick at start of chunk (default: true; set false for continuation chunks). */
+  includeLeadIn?: boolean;
   /** Sample rate in Hz (default: 16000). */
   sampleRate?: number;
   /** Optional PRNG seed for deterministic unit tests. */
@@ -115,6 +117,7 @@ export function applyRadioFxToPcm16k(pcm16Mono: Buffer, options: RadioFxOptions 
     Math.min(1, options.analogNoiseLevel ?? DEFAULT_RADIO_ANALOG_NOISE_LEVEL)
   );
   const endClickEnabled = options.endClickEnabled ?? DEFAULT_RADIO_END_CLICK_ENABLED;
+  const includeLeadIn = options.includeLeadIn ?? true;
 
   if (noiseLevel <= 0 && !endClickEnabled) {
     return pcm16Mono;
@@ -124,7 +127,7 @@ export function applyRadioFxToPcm16k(pcm16Mono: Buffer, options: RadioFxOptions 
   const inputSamples = Math.floor(pcm16Mono.length / 2);
 
   // Brief 45ms carrier lead-in when noise floor is active so PTT opens smoothly
-  const leadInSamples = noiseLevel > 0 ? Math.round(sampleRate * 0.045) : 0;
+  const leadInSamples = includeLeadIn && noiseLevel > 0 ? Math.round(sampleRate * 0.045) : 0;
   const endClick = endClickEnabled
     ? buildEndTransmissionClickSamples(sampleRate, rand)
     : new Float32Array(0);
@@ -189,8 +192,8 @@ export function applyRadioFxToPcm16k(pcm16Mono: Buffer, options: RadioFxOptions 
       sample += nLp2 * noiseGain * shimmer * env;
     }
 
-    // 3. Tiny subtle PTT mic-open tick at very start of carrier (only when end click is enabled)
-    if (endClickEnabled && leadInSamples > 0 && i < Math.round(sampleRate * 0.012)) {
+    // 3. Tiny subtle PTT mic-open tick at very start of carrier (only on initial PTT open)
+    if (includeLeadIn && leadInSamples > 0 && i < Math.round(sampleRate * 0.012)) {
       const t = i / sampleRate;
       const openTick = Math.sin(2 * Math.PI * 1450 * t) * Math.exp(-t / 0.0025) * 0.08;
       sample += openTick;
@@ -204,5 +207,27 @@ export function applyRadioFxToPcm16k(pcm16Mono: Buffer, options: RadioFxOptions 
     out.writeInt16LE(clamp16(sample), i * 2);
   }
 
+  return out;
+}
+
+/**
+ * Generates standalone end-of-transmission analog squelch tail + PTT release click PCM
+ * for streaming broadcasts where the final chunk boundary is only known when the stream closes.
+ */
+export function buildRadioEndClickPcm16k(
+  options: Pick<RadioFxOptions, 'enabled' | 'endClickEnabled' | 'sampleRate' | 'seed'> = {}
+): Buffer {
+  const enabled = options.enabled ?? DEFAULT_RADIO_FX_ENABLED;
+  const endClickEnabled = options.endClickEnabled ?? DEFAULT_RADIO_END_CLICK_ENABLED;
+  if (!enabled || !endClickEnabled) {
+    return Buffer.alloc(0);
+  }
+  const sampleRate = options.sampleRate ?? 16000;
+  const rand = createPrng(options.seed ?? (Date.now() >>> 0));
+  const samples = buildEndTransmissionClickSamples(sampleRate, rand);
+  const out = Buffer.allocUnsafe(samples.length * 2);
+  for (let i = 0; i < samples.length; i++) {
+    out.writeInt16LE(clamp16(samples[i]), i * 2);
+  }
   return out;
 }

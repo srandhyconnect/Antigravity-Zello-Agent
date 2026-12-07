@@ -270,7 +270,7 @@ export class F5TtsProvider implements TtsProvider {
           nfe_step: nfeStep,
           cfg_strength: cfgStrength,
           remove_silence: removeSilence,
-          format: 'wav'
+          format: 'wav16k'
         }),
         signal: controller.signal
       });
