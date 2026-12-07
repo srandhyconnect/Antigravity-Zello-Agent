@@ -1454,8 +1454,32 @@ function commandExists(bin: string): boolean {
   }
 }
 
+const AUTH_URL_CAPTURE_FILE = path.join(os.tmpdir(), 'agy-captured-auth-url.txt');
+const AUTH_URL_CAPTURE_SCRIPT = path.join(os.tmpdir(), 'agy-url-capture.sh');
+
+function ensureUrlCaptureBrowserScript(): string {
+  try {
+    fs.writeFileSync(
+      AUTH_URL_CAPTURE_SCRIPT,
+      `#!/bin/sh\nprintf '%s\\n' "$1" > "${AUTH_URL_CAPTURE_FILE}"\nprintf '\\n[auth-url] %s\\n' "$1"\n`,
+      { mode: 0o755 }
+    );
+    fs.chmodSync(AUTH_URL_CAPTURE_SCRIPT, 0o755);
+  } catch {
+    // Best-effort helper script
+  }
+  return AUTH_URL_CAPTURE_SCRIPT;
+}
+
+interface ActiveTerminalProc {
+  pid: number | null;
+  write(data: string): void;
+  kill(): void;
+  isRunning(): boolean;
+}
+
 class SandboxTerminalManager {
-  private proc: ChildProcessWithoutNullStreams | null = null;
+  private active: ActiveTerminalProc | null = null;
   private mode: TerminalSessionMode | null = null;
   private commandLabel: string | null = null;
   private startedAt: number | null = null;
@@ -1464,17 +1488,41 @@ class SandboxTerminalManager {
   private output = '';
 
   isRunning(): boolean {
-    return Boolean(this.proc && !this.proc.killed && this.proc.exitCode === null);
+    return Boolean(this.active && this.active.isRunning());
+  }
+
+  private refreshCapturedAuthUrl(): void {
+    try {
+      if (fs.existsSync(AUTH_URL_CAPTURE_FILE)) {
+        const raw = fs.readFileSync(AUTH_URL_CAPTURE_FILE, 'utf8').trim();
+        const m = GOOGLE_AUTH_URL_RE.exec(raw);
+        if (m) {
+          this.authUrl = m[0];
+          return;
+        }
+      }
+    } catch {
+      // Ignore read errors
+    }
+
+    const tail = this.output.slice(-8192);
+    const matches = tail.match(
+      /https:\/\/(?:accounts\.google\.com|oauth2\.googleapis\.com|goo\.gl)\/[^\s"'<>)\]]+/gi
+    );
+    if (matches && matches.length > 0) {
+      this.authUrl = matches[matches.length - 1];
+    }
   }
 
   getStatus() {
+    this.refreshCapturedAuthUrl();
     return {
       bridgeReachable: true,
       bridgeError: null,
       running: this.isRunning(),
       mode: this.mode,
       command: this.commandLabel,
-      pid: this.proc?.pid ?? null,
+      pid: this.active?.pid ?? null,
       startedAt: this.startedAt,
       exitCode: this.exitCode,
       authUrl: this.authUrl,
@@ -1491,10 +1539,7 @@ class SandboxTerminalManager {
     if (this.output.length > MAX_TERMINAL_OUTPUT_CHARS) {
       this.output = this.output.slice(-MAX_TERMINAL_OUTPUT_CHARS);
     }
-    const urlMatch = GOOGLE_AUTH_URL_RE.exec(cleaned);
-    if (urlMatch) {
-      this.authUrl = urlMatch[0];
-    }
+    this.refreshCapturedAuthUrl();
   }
 
   start(mode: TerminalSessionMode, customCommand?: string) {
@@ -1527,6 +1572,14 @@ class SandboxTerminalManager {
       targetCmd = cleanCustom || (commandExists('bash') ? 'bash' : 'sh');
     }
 
+    try {
+      if (fs.existsSync(AUTH_URL_CAPTURE_FILE)) fs.unlinkSync(AUTH_URL_CAPTURE_FILE);
+    } catch {
+      // Ignore cleanup failure
+    }
+
+    const browserCaptureScript = ensureUrlCaptureBrowserScript();
+
     this.mode = mode;
     this.commandLabel = targetCmd;
     this.startedAt = Date.now();
@@ -1534,63 +1587,116 @@ class SandboxTerminalManager {
     this.authUrl = null;
     this.output = `[sandbox] Starting "${targetCmd}" in ${AGY_WORKSPACE}\n`;
 
-    const hasScript = commandExists('script');
-    let spawnBin = 'sh';
-    let spawnArgs: string[] = ['-c', targetCmd];
+    const termEnv: Record<string, string | undefined> = {
+      ...process.env,
+      TERM: 'xterm-256color',
+      COLORTERM: 'truecolor',
+      COLUMNS: '240',
+      LINES: '40',
+      NO_BROWSER: 'true',
+      BROWSER: browserCaptureScript,
+      AGY_BRIDGE_URL: AGY_BRIDGE_SELF_URL,
+      AGENT_BASE_URL: AGENT_BASE_URL || 'http://127.0.0.1:3000',
+      MUSE_ZELLO_URL: AGENT_BASE_URL || 'http://127.0.0.1:3000',
+      MUSE_ZELLO_BRIDGE_SECRET: BRIDGE_SECRET
+    };
 
-    if (hasScript) {
-      spawnBin = 'script';
-      if (process.platform === 'darwin') {
-        spawnArgs = ['-q', '/dev/null', 'sh', '-c', targetCmd];
-      } else {
-        spawnArgs = ['-qefc', targetCmd, '/dev/null'];
-      }
+    // Prefer Bun's native POSIX PTY (`Bun.spawn(..., { terminal })`) which avoids
+    // util-linux `script` terminating immediately in headless Linux Docker containers.
+    if (typeof Bun !== 'undefined' && typeof Bun.spawn === 'function') {
+      const decoder = new TextDecoder();
+      let alive = true;
+      const bunProc = Bun.spawn(['sh', '-c', targetCmd], {
+        cwd: AGY_WORKSPACE,
+        env: termEnv,
+        terminal: {
+          cols: 240,
+          rows: 40,
+          data: (_term, data) => {
+            this.appendOutput(decoder.decode(data, { stream: true }));
+          }
+        }
+      });
+
+      const handle: ActiveTerminalProc = {
+        pid: bunProc.pid ?? null,
+        write: (data: string) => {
+          if (!bunProc.terminal) {
+            throw new Error('Sandbox PTY terminal stream is unavailable.');
+          }
+          bunProc.terminal.write(data);
+        },
+        kill: () => {
+          alive = false;
+          try {
+            bunProc.kill('SIGTERM');
+          } catch {
+            // Ignore kill error
+          }
+        },
+        isRunning: () => alive && bunProc.exitCode === null
+      };
+
+      this.active = handle;
+
+      void bunProc.exited.then((code) => {
+        alive = false;
+        this.appendOutput(`\n[sandbox] Process exited (code=${code ?? 'null'})\n`);
+        if (this.active === handle) {
+          this.active = null;
+          this.exitCode = code ?? 0;
+        }
+      });
+    } else {
+      const child = spawn('sh', ['-c', targetCmd], {
+        cwd: AGY_WORKSPACE,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: termEnv
+      });
+
+      const handle: ActiveTerminalProc = {
+        pid: child.pid ?? null,
+        write: (data: string) => {
+          child.stdin.write(data);
+        },
+        kill: () => {
+          try {
+            child.kill('SIGTERM');
+          } catch {
+            // Ignore kill error
+          }
+        },
+        isRunning: () => !child.killed && child.exitCode === null
+      };
+
+      this.active = handle;
+
+      child.stdout.on('data', (buf: Buffer) => {
+        this.appendOutput(buf.toString('utf8'));
+      });
+
+      child.stderr.on('data', (buf: Buffer) => {
+        this.appendOutput(buf.toString('utf8'));
+      });
+
+      child.on('error', (err) => {
+        this.appendOutput(`\n[sandbox error] ${err.message}\n`);
+        if (this.active === handle) {
+          this.active = null;
+          this.exitCode = -1;
+        }
+      });
+
+      child.on('close', (code, signal) => {
+        this.appendOutput(
+          `\n[sandbox] Process exited (code=${code ?? 'null'}${signal ? `, signal=${signal}` : ''})\n`
+        );
+        if (this.active === handle) {
+          this.active = null;
+          this.exitCode = code ?? 0;
+        }
+      });
     }
-
-    const child = spawn(spawnBin, spawnArgs, {
-      cwd: AGY_WORKSPACE,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      env: {
-        ...process.env,
-        TERM: 'xterm-256color',
-        COLUMNS: '120',
-        LINES: '36',
-        NO_BROWSER: '1',
-        BROWSER: 'echo',
-        AGY_BRIDGE_URL: AGY_BRIDGE_SELF_URL,
-        AGENT_BASE_URL: AGENT_BASE_URL || 'http://127.0.0.1:3000',
-        MUSE_ZELLO_URL: AGENT_BASE_URL || 'http://127.0.0.1:3000',
-        MUSE_ZELLO_BRIDGE_SECRET: BRIDGE_SECRET
-      }
-    });
-
-    this.proc = child;
-
-    child.stdout.on('data', (buf: Buffer) => {
-      this.appendOutput(buf.toString('utf8'));
-    });
-
-    child.stderr.on('data', (buf: Buffer) => {
-      this.appendOutput(buf.toString('utf8'));
-    });
-
-    child.on('error', (err) => {
-      this.appendOutput(`\n[sandbox error] ${err.message}\n`);
-      if (this.proc === child) {
-        this.proc = null;
-        this.exitCode = -1;
-      }
-    });
-
-    child.on('close', (code, signal) => {
-      this.appendOutput(
-        `\n[sandbox] Process exited (code=${code ?? 'null'}${signal ? `, signal=${signal}` : ''})\n`
-      );
-      if (this.proc === child) {
-        this.proc = null;
-        this.exitCode = code ?? 0;
-      }
-    });
 
     recordMonitorEvent({
       source: 'coordinator',
@@ -1602,27 +1708,24 @@ class SandboxTerminalManager {
   }
 
   writeInput(data: string) {
-    if (!this.isRunning() || !this.proc) {
+    if (!this.isRunning() || !this.active) {
       throw new Error('No active sandbox terminal session is running.');
     }
-    this.proc.stdin.write(data);
+    this.active.write(data);
     return this.getStatus();
   }
 
   stop() {
-    if (this.proc) {
-      try {
-        this.proc.kill('SIGTERM');
-      } catch {
-        // Ignore kill error
-      }
-      this.proc = null;
+    if (this.active) {
+      this.active.kill();
+      this.active = null;
     }
     return this.getStatus();
   }
 
   clearOutput() {
     this.output = '';
+    this.authUrl = null;
     return this.getStatus();
   }
 }

@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import {
+    ArrowDown,
+    ArrowUp,
     Check,
     Copy,
     CornerDownLeft,
@@ -190,7 +192,7 @@
     event.preventDefault();
     const payload = commandInput;
     commandInput = '';
-    await sendRawInput(`${payload}\n`);
+    await sendRawInput(`${payload}\r`);
     commandInputEl?.focus();
   }
 
@@ -202,7 +204,7 @@
       return;
     }
     authCodeInput = '';
-    await sendRawInput(`${code}\n`, 'Verification code sent to Gemini CLI.');
+    await sendRawInput(`${code}\r`, 'Verification code sent to Gemini CLI.');
   }
 
   async function handleCopyAuthUrl() {
@@ -505,12 +507,44 @@
         <button
           type="button"
           class="btn btn-outline min-h-11 gap-1.5"
-          onclick={() => sendRawInput('\n')}
+          onclick={() => sendRawInput('\r')}
           disabled={!isRunning || busyAction !== null}
           title="Send Enter key"
         >
           <CornerDownLeft size={15} />
           <span>Enter</span>
+        </button>
+
+        <button
+          type="button"
+          class="btn btn-outline min-h-11 min-w-11 px-2.5"
+          onclick={() => sendRawInput('\x1b[A')}
+          disabled={!isRunning || busyAction !== null}
+          aria-label="Send Arrow Up key"
+          title="Arrow Up (menu navigation)"
+        >
+          <ArrowUp size={15} />
+        </button>
+
+        <button
+          type="button"
+          class="btn btn-outline min-h-11 min-w-11 px-2.5"
+          onclick={() => sendRawInput('\x1b[B')}
+          disabled={!isRunning || busyAction !== null}
+          aria-label="Send Arrow Down key"
+          title="Arrow Down (menu navigation)"
+        >
+          <ArrowDown size={15} />
+        </button>
+
+        <button
+          type="button"
+          class="btn btn-outline min-h-11 mono text-xs"
+          onclick={() => sendRawInput('\x1b')}
+          disabled={!isRunning || busyAction !== null}
+          title="Send Escape key"
+        >
+          Esc
         </button>
 
         <button
