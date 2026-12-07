@@ -193,6 +193,14 @@
       model: 'edge-neural-tts',
       voice: 'id-ID-ArdiNeural',
       languageType: 'Auto'
+    },
+    f5_tts: {
+      title: 'F5-TTS (Local GPU Voice Cloning)',
+      shortName: 'F5-TTS GPU',
+      baseUrl: 'http://100.71.188.56:50056',
+      model: 'f5-tts-gpu',
+      voice: 'nanas',
+      languageType: 'Auto'
     }
   };
 
@@ -222,6 +230,10 @@
   let microsoftEdgeRate = $state(0);
   let microsoftEdgePitch = $state(0);
   let microsoftEdgeVolume = $state(0);
+  let f5TtsSpeed = $state(1.0);
+  let f5TtsNfeStep = $state(28);
+  let f5TtsCfgStrength = $state(2.0);
+  let f5TtsRemoveSilence = $state(false);
   let maxChunkChars = $state(450);
   let stripEmoji = $state(true);
   let radioFxEnabled = $state(true);
@@ -277,6 +289,10 @@
     ) {
       return 'Auto';
     }
+    if (targetProvider === 'f5_tts') {
+      const clean = value.trim().toLowerCase();
+      return clean === 'id' || clean === 'en' ? clean : 'Auto';
+    }
     return normalizeQwenLanguage(value);
   }
 
@@ -301,6 +317,8 @@
         return 'Google AI Studio (Gemini) API Key';
       case 'google_cloud':
         return 'Google Cloud API Key';
+      case 'f5_tts':
+        return 'F5-TTS API Key (Optional X-API-Key)';
       default:
         return 'DashScope API Key';
     }
@@ -314,6 +332,8 @@
       case 'google_gemini_live':
       case 'google_cloud':
         return 'AIza...';
+      case 'f5_tts':
+        return 'f5_... (leave blank if backend auth is disabled)';
       default:
         return 'sk-...';
     }
@@ -331,6 +351,8 @@
         return 'Google Cloud TTS API Base URL';
       case 'microsoft_edge':
         return 'Microsoft Edge TTS WebSocket Endpoint';
+      case 'f5_tts':
+        return 'F5-TTS GPU Backend URL';
       default:
         return 'DashScope Endpoint (HTTP REST or WebSocket Inference)';
     }
@@ -347,6 +369,8 @@
         return 'Voice Name (voice.name)';
       case 'microsoft_edge':
         return 'Microsoft Neural Voice (ShortName)';
+      case 'f5_tts':
+        return 'F5-TTS Voice Profile Slug';
       default:
         return 'Voice (voice)';
     }
@@ -363,6 +387,8 @@
         return 'id-ID-Chirp3-HD-Kore';
       case 'microsoft_edge':
         return 'id-ID-ArdiNeural';
+      case 'f5_tts':
+        return 'nanas';
       default:
         return 'Cherry';
     }
@@ -396,6 +422,10 @@
     microsoftEdgeRate = source.microsoftEdgeRate ?? 0;
     microsoftEdgePitch = source.microsoftEdgePitch ?? 0;
     microsoftEdgeVolume = source.microsoftEdgeVolume ?? 0;
+    f5TtsSpeed = source.f5TtsSpeed ?? 1.0;
+    f5TtsNfeStep = source.f5TtsNfeStep ?? 28;
+    f5TtsCfgStrength = source.f5TtsCfgStrength ?? 2.0;
+    f5TtsRemoveSilence = source.f5TtsRemoveSilence ?? false;
     maxChunkChars = source.maxChunkChars;
     stripEmoji = source.stripEmoji;
     radioFxEnabled = source.radioFxEnabled ?? true;
@@ -442,7 +472,7 @@
       feedback = { kind: 'err', text: 'Enter the TTS API endpoint URL before saving.' };
       return;
     }
-    if (provider !== 'google_cloud' && provider !== 'microsoft_edge' && !model.trim()) {
+    if (provider !== 'google_cloud' && provider !== 'microsoft_edge' && provider !== 'f5_tts' && !model.trim()) {
       feedback = { kind: 'err', text: 'Enter a TTS model ID before saving.' };
       return;
     }
@@ -453,7 +483,8 @@
         google_gemini: 'Enter a Gemini prebuilt voice name (for example Kore) before saving.',
         google_gemini_live: 'Enter a Gemini Live prebuilt voice name (for example Kore) before saving.',
         google_cloud: 'Enter a Google Cloud voice name (for example id-ID-Chirp3-HD-Kore) before saving.',
-        microsoft_edge: 'Enter a Microsoft Neural voice name (for example id-ID-ArdiNeural) before saving.'
+        microsoft_edge: 'Enter a Microsoft Neural voice name (for example id-ID-ArdiNeural) before saving.',
+        f5_tts: 'Enter an F5-TTS voice profile slug (for example nanas) before saving.'
       };
       feedback = { kind: 'err', text: voiceErrMap[provider] };
       return;
@@ -495,7 +526,9 @@
           ? 'google-cloud-tts'
           : provider === 'microsoft_edge'
             ? 'edge-neural-tts'
-            : model.trim(),
+            : provider === 'f5_tts'
+              ? 'f5-tts-gpu'
+              : model.trim(),
       voice: voice.trim(),
       languageType: normalizeLanguageForProvider(provider, languageType),
       qwenFormat,
@@ -517,6 +550,10 @@
       microsoftEdgeRate: Math.round(Math.min(100, Math.max(-50, Number(microsoftEdgeRate) || 0))),
       microsoftEdgePitch: Math.round(Math.min(50, Math.max(-50, Number(microsoftEdgePitch) || 0))),
       microsoftEdgeVolume: Math.round(Math.min(50, Math.max(-50, Number(microsoftEdgeVolume) || 0))),
+      f5TtsSpeed: Number(Math.min(1.6, Math.max(0.5, Number(f5TtsSpeed) || 1)).toFixed(2)),
+      f5TtsNfeStep: Math.round(Math.min(64, Math.max(8, Number(f5TtsNfeStep) || 28))),
+      f5TtsCfgStrength: Number(Math.min(4, Math.max(0.5, Number(f5TtsCfgStrength) || 2)).toFixed(2)),
+      f5TtsRemoveSilence,
       maxChunkChars: Number(maxChunkChars) || 450,
       stripEmoji,
       radioFxEnabled,
@@ -576,6 +613,8 @@
       <span class="tag mono">Transport: WebSocket (Live)</span>
     {:else if provider === 'microsoft_edge'}
       <span class="tag mono">WebSocket · Free Neural</span>
+    {:else if provider === 'f5_tts'}
+      <span class="tag mono">POST /v1/synthesize (GPU)</span>
     {:else}
       <span class="tag mono">POST /v1/text:synthesize</span>
     {/if}
@@ -601,6 +640,7 @@
         <option value="google_gemini_live">Google Gemini Live (WebSocket Audio)</option>
         <option value="google_cloud">Google Cloud TTS (Chirp 3 HD / WaveNet / Standard)</option>
         <option value="microsoft_edge">Microsoft Edge TTS (Free Neural, No API Key)</option>
+        <option value="f5_tts">F5-TTS (Local GPU Voice Cloning Server)</option>
       </select>
     </div>
 
@@ -721,6 +761,10 @@
         <p class="field-hint">
           Default: <span class="mono">wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1</span>. Streams 24 kHz 48 kbps mono MP3 over WebSocket with automatic clock-skew correction.
         </p>
+      {:else if provider === 'f5_tts'}
+        <p class="field-hint">
+          Point to your standalone F5-TTS GPU backend (for example <span class="mono">http://100.71.188.56:50056</span>). Upload and manage cloned voices in the <strong>F5-TTS Studio</strong> tab.
+        </p>
       {:else}
         <p class="field-hint">
           Default: <span class="mono">https://texttospeech.googleapis.com/v1</span>. Ensure Cloud Text-to-Speech API is enabled on your Google Cloud project.
@@ -728,7 +772,7 @@
       {/if}
     </div>
 
-    {#if provider !== 'google_cloud' && provider !== 'microsoft_edge'}
+    {#if provider !== 'google_cloud' && provider !== 'microsoft_edge' && provider !== 'f5_tts'}
       <div class="field">
         <label for="tts-model">{provider === 'elevenlabs' ? 'Model ID (model_id)' : 'Model (model)'}</label>
         <input
@@ -773,7 +817,7 @@
       </div>
     {/if}
 
-    <div class={provider === 'google_cloud' || provider === 'microsoft_edge' ? 'field full-span' : 'field'}>
+    <div class={provider === 'google_cloud' || provider === 'microsoft_edge' || provider === 'f5_tts' ? 'field full-span' : 'field'}>
       <label for="tts-voice">{getVoiceLabel(provider)}</label>
       <input
         id="tts-voice"
@@ -813,6 +857,8 @@
           Examples: <span class="mono">id-ID-Chirp3-HD-Kore</span>, <span class="mono">id-ID-Chirp3-HD-Aoede</span>, <span class="mono">id-ID-Wavenet-A</span>, <span class="mono">id-ID-Standard-A</span>.
         {:else if provider === 'microsoft_edge'}
           Indonesian Neural voices: <span class="mono">id-ID-ArdiNeural</span> (male), <span class="mono">id-ID-GadisNeural</span> (female). Multilingual: <span class="mono">en-US-EmmaMultilingualNeural</span>, <span class="mono">en-US-AndrewMultilingualNeural</span>.
+        {:else if provider === 'f5_tts'}
+          Enter any voice profile slug from your <strong>F5-TTS Studio</strong> tab (for example <span class="mono">nanas</span>, <span class="mono">enzy</span>, <span class="mono">acil_munah</span>, <span class="mono">tirta</span>, <span class="mono">hayley</span>, or your uploaded voice).
         {:else}
           Examples: Cherry, Ethan, Serena, longxiaochun_v2, or your cloned voice ID.
         {/if}
@@ -1153,6 +1199,67 @@
               bind:value={microsoftEdgeVolume}
             />
             <p class="field-hint">0% keeps default output gain.</p>
+          </div>
+        </div>
+      </fieldset>
+    {:else if provider === 'f5_tts'}
+      <fieldset class="param-group full-span">
+        <legend class="param-legend">F5-TTS GPU Synthesis Parameters</legend>
+        <div class="form-grid two-col">
+          <div class="field">
+            <label for="f5-lang">Model Language Override</label>
+            <select id="f5-lang" class="select" bind:value={languageType}>
+              <option value="Auto">Auto (Use Voice Profile Language)</option>
+              <option value="id">Indonesian (F5-TTS Indo v2)</option>
+              <option value="en">English (F5-TTS Base EN)</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="f5-speed">Speed (0.5 to 1.6)</label>
+            <input
+              id="f5-speed"
+              class="input mono"
+              type="number"
+              min="0.5"
+              max="1.6"
+              step="0.02"
+              bind:value={f5TtsSpeed}
+            />
+          </div>
+
+          <div class="field">
+            <label for="f5-nfe">NFE Diffusion Steps (8 to 64)</label>
+            <input
+              id="f5-nfe"
+              class="input mono"
+              type="number"
+              min="8"
+              max="64"
+              step="2"
+              bind:value={f5TtsNfeStep}
+            />
+            <p class="field-hint">24 to 32 balances fast GPU speed and natural prosody.</p>
+          </div>
+
+          <div class="field">
+            <label for="f5-cfg">CFG Strength (0.5 to 4.0)</label>
+            <input
+              id="f5-cfg"
+              class="input mono"
+              type="number"
+              min="0.5"
+              max="4"
+              step="0.1"
+              bind:value={f5TtsCfgStrength}
+            />
+          </div>
+
+          <div class="field full-span">
+            <label class="checkbox-row">
+              <input type="checkbox" bind:checked={f5TtsRemoveSilence} />
+              <span>Trim excessively long internal silences in synthesized audio</span>
+            </label>
           </div>
         </div>
       </fieldset>

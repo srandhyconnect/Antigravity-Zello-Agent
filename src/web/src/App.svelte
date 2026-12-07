@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import {
     Activity,
+    AudioLines,
     BookMarked,
     BookUser,
     Bot,
@@ -42,6 +43,7 @@
   import AntigravityTab from './components/AntigravityTab.svelte';
   import CodeGraphTab from './components/CodeGraphTab.svelte';
   import DashboardTab from './components/DashboardTab.svelte';
+  import F5TtsStudioTab from './components/F5TtsStudioTab.svelte';
   import FileManagerTab from './components/FileManagerTab.svelte';
   import LoginView from './components/LoginView.svelte';
   import McpTab from './components/McpTab.svelte';
@@ -82,6 +84,7 @@
     | 'telegram'
     | 'stt'
     | 'tts'
+    | 'f5studio'
     | 'files'
     | 'vault'
     | 'test';
@@ -137,7 +140,8 @@
       label: 'Voice Pipeline',
       items: [
         { id: 'stt', group: 'voice', label: 'Speech-to-Text', subtitle: 'Inbound transcription and voice identity' },
-        { id: 'tts', group: 'voice', label: 'Text-to-Speech', subtitle: 'Outbound speech synthesis and radio FX' }
+        { id: 'tts', group: 'voice', label: 'Text-to-Speech', subtitle: 'Outbound speech synthesis and radio FX' },
+        { id: 'f5studio', group: 'voice', label: 'F5-TTS Studio', subtitle: 'Clone voices, upload audio profiles, and test GPU TTS' }
       ]
     },
     {
@@ -428,6 +432,8 @@
     <Mic {size} />
   {:else if id === 'tts'}
     <Volume2 {size} />
+  {:else if id === 'f5studio'}
+    <AudioLines {size} />
   {:else if id === 'files'}
     <FolderOpen {size} />
   {:else if id === 'vault'}
@@ -796,6 +802,11 @@
                   config={config.tts}
                   status={snapshot?.tts ?? null}
                   onSaved={(next) => (config = next)}
+                />
+              {:else if activeTab === 'f5studio'}
+                <F5TtsStudioTab
+                  ttsConfig={config.tts}
+                  onConfigSaved={(next) => (config = next)}
                 />
               {:else if activeTab === 'vault'}
                 <VaultTab />

@@ -81,7 +81,7 @@ Talk hands-free over Zello Push-to-Talk or message your Radio Coordinator direct
 - **Zello Push-to-Talk WebSocket Bridge:** Supports Consumer (`wss://zello.io/ws` with RS256 JWT) and Zello Work (`wss://zellowork.io/ws/<network>`), drift-compensated Opus frame pacing, automatic reconnect, barge-in interruption when the operator speaks again, and optional analog walkie-talkie Radio FX.
 - **Multi-Provider STT and TTS:**
   - Speech-to-Text: Groq (`whisper-large-v3-turbo`, default) and ElevenLabs Scribe (`scribe_v1`).
-  - Text-to-Speech: Microsoft Edge TTS (Free Neural, no API key required), Qwen Cloud (DashScope), ElevenLabs, Google Gemini TTS, Google Gemini Live WebSocket, and Google Cloud TTS (Chirp3-HD and WaveNet voices), with deterministic markdown stripping and sentence chunking before synthesis.
+  - Text-to-Speech: F5-TTS (Local GPU Voice Cloning Server + Voice Studio), Microsoft Edge TTS (Free Neural, no API key required), Qwen Cloud (DashScope), ElevenLabs, Google Gemini TTS, Google Gemini Live WebSocket, and Google Cloud TTS (Chirp3-HD and WaveNet voices), with deterministic markdown stripping and sentence chunking before synthesis.
 - **Gemini Live Native Audio Mode:** End-to-end bidirectional WebSocket voice agent with pre-tool interim audio acknowledgements while tool calls execute.
 - **Speaker Voice Identity:** Local speaker recognition (`sherpa-onnx-node` with a zero-dependency Acoustic MFCC fallback), automatic capture of unknown speakers, profile enrollment and merging, and an optional owner-only command guard.
 
@@ -126,7 +126,8 @@ Talk hands-free over Zello Push-to-Talk or message your Radio Coordinator direct
 | **AI Agent & Persona** | **Subagents & Jobs** | Live background worker monitor, execution logs, and job cancellation |
 | **AI Agent & Persona** | **MCP Servers** | Register, toggle, and remove MCP tool servers on the bridge |
 | **Voice Pipeline** | **Speech-to-Text** | Groq Whisper / ElevenLabs Scribe config and Voice Identity speaker profiles |
-| **Voice Pipeline** | **Text-to-Speech** | Microsoft Edge (Free Neural), Qwen, ElevenLabs, and Google TTS config, chunking, and Radio FX |
+| **Voice Pipeline** | **Text-to-Speech** | F5-TTS GPU, Microsoft Edge (Free Neural), Qwen, ElevenLabs, and Google TTS config, chunking, and Radio FX |
+| **Voice Pipeline** | **F5-TTS Studio** | Upload or record voice profiles, manage cloned voices, monitor GPU VRAM, and preview synthesis |
 | **Tools & Vault** | **File Manager** | Upload, organize, move, delete, download, and forward files to WhatsApp |
 | **Tools & Vault** | **Credential Vault** | Encrypted zero-exposure secret store for agent broker scripts |
 | **Tools & Vault** | **Test Bench** | End-to-end STT audio upload/recording, TTS browser preview/Zello broadcast, WhatsApp test |

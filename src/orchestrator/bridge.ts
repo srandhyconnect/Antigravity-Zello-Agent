@@ -58,6 +58,7 @@ import { getElevenLabsApiKey } from '../providers/elevenlabs-client.js';
 import { ElevenLabsSttProvider } from '../providers/stt/elevenlabs.js';
 import { GroqSttProvider } from '../providers/stt/groq.js';
 import { ElevenLabsTtsProvider } from '../providers/tts/elevenlabs.js';
+import { F5TtsProvider } from '../providers/tts/f5-tts.js';
 import { GoogleCloudTtsProvider } from '../providers/tts/google-cloud.js';
 import { GoogleGeminiLiveTtsProvider } from '../providers/tts/google-gemini-live.js';
 import { GoogleGeminiTtsProvider } from '../providers/tts/google-gemini.js';
@@ -133,6 +134,7 @@ export class BridgeOrchestrator extends EventEmitter {
   private readonly googleGeminiLiveTts = new GoogleGeminiLiveTtsProvider();
   private readonly googleCloudTts = new GoogleCloudTtsProvider();
   private readonly microsoftEdgeTts = new MicrosoftEdgeTtsProvider();
+  private readonly f5Tts = new F5TtsProvider();
   private readonly voiceEmbedder: AdaptiveSpeakerEmbedder;
   private readonly startedAt = Date.now();
   private txQueue: OutboundTxJob[] = [];
@@ -841,6 +843,8 @@ export class BridgeOrchestrator extends EventEmitter {
         return 'Google Cloud TTS';
       case 'microsoft_edge':
         return 'Microsoft Edge TTS';
+      case 'f5_tts':
+        return 'F5-TTS GPU';
       default:
         return 'Qwen Cloud';
     }
@@ -849,7 +853,7 @@ export class BridgeOrchestrator extends EventEmitter {
   private getTtsStatus(): ServiceStatusDetail {
     const cfg = this.settings.getTts();
     const providerLabel = this.getTtsProviderLabel(cfg.provider);
-    const requiresApiKey = cfg.provider !== 'microsoft_edge';
+    const requiresApiKey = cfg.provider !== 'microsoft_edge' && cfg.provider !== 'f5_tts';
     const hasApiKey = !requiresApiKey
       ? true
       : cfg.provider === 'elevenlabs'
@@ -863,11 +867,21 @@ export class BridgeOrchestrator extends EventEmitter {
         updatedAt: Date.now()
       };
     }
+    if (cfg.provider === 'f5_tts' && !cfg.baseUrl.trim()) {
+      return {
+        state: 'unconfigured',
+        detail: 'Configure F5-TTS GPU backend URL to enable TTS.',
+        lastError: this.ttsLastError,
+        updatedAt: Date.now()
+      };
+    }
     if (this.ttsLastError) {
       return {
         state: 'error',
         detail:
-          cfg.provider === 'google_cloud' || cfg.provider === 'microsoft_edge'
+          cfg.provider === 'google_cloud' ||
+          cfg.provider === 'microsoft_edge' ||
+          cfg.provider === 'f5_tts'
             ? `Voice ${cfg.voice}`
             : `Model ${cfg.model}`,
         lastError: this.ttsLastError,
@@ -876,7 +890,9 @@ export class BridgeOrchestrator extends EventEmitter {
     }
     const shortLabel = cfg.provider === 'qwen' ? 'Qwen' : providerLabel;
     const summary =
-      cfg.provider === 'google_cloud' || cfg.provider === 'microsoft_edge'
+      cfg.provider === 'google_cloud' ||
+      cfg.provider === 'microsoft_edge' ||
+      cfg.provider === 'f5_tts'
         ? `${shortLabel} (${cfg.voice})`
         : `${shortLabel} ${cfg.model} (${cfg.voice})`;
     return {
@@ -886,7 +902,9 @@ export class BridgeOrchestrator extends EventEmitter {
           ? ' · server environment key'
           : cfg.provider === 'microsoft_edge'
             ? ' · free neural'
-            : ''
+            : cfg.provider === 'f5_tts'
+              ? ' · local GPU clone'
+              : ''
       }`,
       lastError: null,
       updatedAt: Date.now()
@@ -994,6 +1012,8 @@ export class BridgeOrchestrator extends EventEmitter {
         return this.googleCloudTts.synthesize(text, config);
       case 'microsoft_edge':
         return this.microsoftEdgeTts.synthesize(text, config);
+      case 'f5_tts':
+        return this.f5Tts.synthesize(text, config);
       default:
         return this.qwenTts.synthesize(text, config);
     }
@@ -2323,7 +2343,8 @@ export class BridgeOrchestrator extends EventEmitter {
               ttsConfig.provider === 'google_cloud') &&
               (lowerMessage.includes('google') || lowerMessage.includes('gemini'))) ||
             (ttsConfig.provider === 'microsoft_edge' &&
-              (lowerMessage.includes('microsoft') || lowerMessage.includes('edge')));
+              (lowerMessage.includes('microsoft') || lowerMessage.includes('edge'))) ||
+            (ttsConfig.provider === 'f5_tts' && lowerMessage.includes('f5-tts'));
           if (isTtsProviderError) {
             this.ttsLastError = message;
           }

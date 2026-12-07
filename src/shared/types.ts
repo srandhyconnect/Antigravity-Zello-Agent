@@ -387,7 +387,43 @@ export type TtsProviderId =
   | 'google_gemini'
   | 'google_gemini_live'
   | 'google_cloud'
-  | 'microsoft_edge';
+  | 'microsoft_edge'
+  | 'f5_tts';
+
+export interface F5TtsVoiceProfile {
+  id: string;
+  slug: string;
+  name: string;
+  language: 'id' | 'en';
+  refText: string;
+  description: string;
+  durationSec: number;
+  fileSizeBytes: number;
+  defaultSpeed: number;
+  defaultNfeStep: number;
+  defaultCfgStrength: number;
+  builtin: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface F5TtsHealthSnapshot {
+  status: string;
+  service: string;
+  device: string;
+  gpuName: string | null;
+  vramUsedMb: number | null;
+  vramTotalMb: number | null;
+  authEnabled: boolean;
+  models: {
+    indoReady: boolean;
+    enReady: boolean;
+    indoError?: string | null;
+    enError?: string | null;
+  };
+  voiceCount: number;
+  uptimeSec: number;
+}
 
 export type GoogleCloudTtsEncoding = 'MP3' | 'OGG_OPUS' | 'LINEAR16';
 
@@ -417,6 +453,10 @@ export interface TtsConfig {
   microsoftEdgeRate?: number;
   microsoftEdgePitch?: number;
   microsoftEdgeVolume?: number;
+  f5TtsSpeed?: number;
+  f5TtsNfeStep?: number;
+  f5TtsCfgStrength?: number;
+  f5TtsRemoveSilence?: boolean;
   maxChunkChars: number;
   stripEmoji: boolean;
   radioFxEnabled?: boolean;
@@ -450,6 +490,10 @@ export interface MaskedTtsConfig {
   microsoftEdgeRate?: number;
   microsoftEdgePitch?: number;
   microsoftEdgeVolume?: number;
+  f5TtsSpeed?: number;
+  f5TtsNfeStep?: number;
+  f5TtsCfgStrength?: number;
+  f5TtsRemoveSilence?: boolean;
   maxChunkChars: number;
   stripEmoji: boolean;
   radioFxEnabled?: boolean;

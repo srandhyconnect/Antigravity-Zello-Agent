@@ -10,6 +10,17 @@ import { normalizeAntigravityEndpoint } from '../bridges/antigravity/client.js';
 import { normalizeTelegramApiBaseUrl } from '../bridges/telegram/client.js';
 import type { BridgeOrchestrator } from '../orchestrator/bridge.js';
 import { getElevenLabsApiBaseUrl } from '../providers/elevenlabs-url.js';
+import {
+  DEFAULT_F5_TTS_BASE_URL,
+  F5TtsProvider,
+  createF5TtsVoice,
+  deleteF5TtsVoice,
+  fetchF5TtsHealth,
+  fetchF5TtsVoiceSample,
+  listF5TtsVoices,
+  normalizeF5TtsBaseUrl,
+  updateF5TtsVoice
+} from '../providers/tts/f5-tts.js';
 import { normalizeGoogleCloudTtsBaseUrl } from '../providers/tts/google-cloud.js';
 import { normalizeGoogleGeminiLiveBaseUrl } from '../providers/tts/google-gemini-live.js';
 import { normalizeGoogleGeminiBaseUrl } from '../providers/tts/google-gemini.js';
@@ -350,7 +361,8 @@ const ttsPatchSchema = z
       'google_gemini',
       'google_gemini_live',
       'google_cloud',
-      'microsoft_edge'
+      'microsoft_edge',
+      'f5_tts'
     ]),
     apiKey: z.string().optional(),
     baseUrl: z.string().trim().min(1),
@@ -400,6 +412,10 @@ const ttsPatchSchema = z
     microsoftEdgeRate: z.number().min(-50).max(100).optional(),
     microsoftEdgePitch: z.number().min(-50).max(50).optional(),
     microsoftEdgeVolume: z.number().min(-50).max(50).optional(),
+    f5TtsSpeed: z.number().min(0.5).max(1.6).optional(),
+    f5TtsNfeStep: z.number().int().min(8).max(64).optional(),
+    f5TtsCfgStrength: z.number().min(0.5).max(4).optional(),
+    f5TtsRemoveSilence: z.boolean().optional(),
     maxChunkChars: z.number().int().min(80).max(4000),
     stripEmoji: z.boolean(),
     radioFxEnabled: z.boolean().optional(),
@@ -407,7 +423,12 @@ const ttsPatchSchema = z
     radioEndClickEnabled: z.boolean().optional()
   })
   .superRefine((value, ctx) => {
-    if (value.provider !== 'google_cloud' && value.provider !== 'microsoft_edge' && value.model.length === 0) {
+    if (
+      value.provider !== 'google_cloud' &&
+      value.provider !== 'microsoft_edge' &&
+      value.provider !== 'f5_tts' &&
+      value.model.length === 0
+    ) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['model'],
@@ -1833,11 +1854,269 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       if (!data.model) {
         data.model = 'edge-neural-tts';
       }
+    } else if (data.provider === 'f5_tts') {
+      try {
+        data.baseUrl = normalizeF5TtsBaseUrl(data.baseUrl);
+      } catch (err) {
+        return reply.code(400).send({
+          error: err instanceof Error ? err.message : 'Invalid F5-TTS Backend URL.'
+        });
+      }
+      if (!data.model) {
+        data.model = 'f5-tts-gpu';
+      }
     }
     settings.saveTts(data);
     orchestrator.notifyConfigChanged();
     return settings.getAllMasked();
   });
+
+  // Rate limiter hook for test & synthesis preview routes
+  const enforceTestRateLimit = async (
+    request: { ip?: string },
+    reply: { header: (k: string, v: string) => unknown; code: (n: number) => { send: (b: unknown) => unknown } }
+  ) => {
+    const rate = testEndpointLimiter.consume(request.ip || 'unknown');
+    if (!rate.allowed) {
+      reply.header('Retry-After', String(rate.retryAfterSec));
+      return reply.code(429).send({
+        error: `Too many test requests. Try again in ${rate.retryAfterSec} seconds.`,
+        retryAfterSec: rate.retryAfterSec
+      });
+    }
+  };
+
+  // F5-TTS GPU Backend & Voice Profile Studio proxy routes (keeps API key strictly server-side)
+  const resolveF5Connection = () => {
+    const ttsCfg = settings.getTts();
+    if (ttsCfg.provider === 'f5_tts') {
+      return {
+        baseUrl: normalizeF5TtsBaseUrl(ttsCfg.baseUrl),
+        apiKey: ttsCfg.apiKey.trim(),
+        ttsCfg
+      };
+    }
+    return {
+      baseUrl: normalizeF5TtsBaseUrl(process.env.F5_TTS_URL || DEFAULT_F5_TTS_BASE_URL),
+      apiKey: (process.env.F5_TTS_API_KEY || '').trim(),
+      ttsCfg
+    };
+  };
+
+  app.get('/api/tts/f5/health', { preHandler: requireAuth }, async (_request, reply) => {
+    try {
+      const conn = resolveF5Connection();
+      const health = await fetchF5TtsHealth(conn.baseUrl, conn.apiKey);
+      return { reachable: true, baseUrl: conn.baseUrl, health };
+    } catch (err) {
+      return reply.code(502).send({
+        reachable: false,
+        error: err instanceof Error ? err.message : 'Failed to reach F5-TTS GPU backend.'
+      });
+    }
+  });
+
+  app.get('/api/tts/f5/voices', { preHandler: requireAuth }, async (_request, reply) => {
+    try {
+      const conn = resolveF5Connection();
+      const items = await listF5TtsVoices(conn.baseUrl, conn.apiKey);
+      return { baseUrl: conn.baseUrl, items };
+    } catch (err) {
+      return reply.code(502).send({
+        error: err instanceof Error ? err.message : 'Failed to list F5-TTS voice profiles.'
+      });
+    }
+  });
+
+  app.post('/api/tts/f5/voices', { preHandler: requireAuth }, async (request, reply) => {
+    let audioBuffer: Buffer | null = null;
+    let fileName = 'reference.wav';
+    let mimeType = 'audio/wav';
+    const fields: Record<string, string> = {};
+
+    try {
+      const parts = request.parts();
+      for await (const part of parts) {
+        if (part.type === 'file') {
+          if (part.fieldname === 'file' || !audioBuffer) {
+            const chunks: Buffer[] = [];
+            let total = 0;
+            for await (const chunk of part.file) {
+              const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+              total += buf.length;
+              if (total > 20 * 1024 * 1024) {
+                return reply.code(400).send({ error: 'Uploaded audio exceeds 20 MB limit.' });
+              }
+              chunks.push(buf);
+            }
+            audioBuffer = Buffer.concat(chunks);
+            fileName = part.filename || 'reference.wav';
+            mimeType = part.mimetype || 'audio/wav';
+          } else {
+            part.file.resume();
+          }
+        } else {
+          fields[part.fieldname] = String(part.value ?? '');
+        }
+      }
+    } catch (err) {
+      return reply.code(400).send({
+        error: err instanceof Error ? err.message : 'Failed to parse multipart voice upload.'
+      });
+    }
+
+    const name = (fields.name || '').trim();
+    if (!name) {
+      return reply.code(400).send({ error: 'Voice profile name is required.' });
+    }
+    if (!audioBuffer || audioBuffer.length === 0) {
+      return reply.code(400).send({ error: 'Upload or record a reference audio clip first.' });
+    }
+
+    const autoTranscribe = fields.autoTranscribe === 'true' || fields.autoTranscribe === '1';
+    const refText = (fields.refText || '').trim();
+    if (!refText && !autoTranscribe) {
+      return reply.code(400).send({
+        error: 'Enter the Reference Transcript (exact words spoken in the audio) or enable Auto-Transcribe.'
+      });
+    }
+
+    try {
+      const conn = resolveF5Connection();
+      const voice = await createF5TtsVoice(conn.baseUrl, conn.apiKey, {
+        name,
+        refText,
+        language: fields.language === 'en' ? 'en' : 'id',
+        description: fields.description?.trim() || '',
+        slug: fields.slug?.trim() || undefined,
+        defaultSpeed: fields.defaultSpeed ? Number(fields.defaultSpeed) : undefined,
+        defaultNfeStep: fields.defaultNfeStep ? Number(fields.defaultNfeStep) : undefined,
+        defaultCfgStrength: fields.defaultCfgStrength ? Number(fields.defaultCfgStrength) : undefined,
+        autoTranscribe,
+        fileName,
+        mimeType,
+        audioBuffer
+      });
+      return { voice };
+    } catch (err) {
+      return reply.code(400).send({
+        error: err instanceof Error ? err.message : 'Failed to create F5-TTS voice profile.'
+      });
+    }
+  });
+
+  app.patch('/api/tts/f5/voices/:id', { preHandler: requireAuth }, async (request, reply) => {
+    const id = String((request.params as { id?: string }).id || '').trim();
+    if (!id || !/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
+      return reply.code(400).send({ error: 'Invalid voice profile ID.' });
+    }
+    const parsed = z
+      .object({
+        name: z.string().trim().min(1).max(100).optional(),
+        language: z.enum(['id', 'en']).optional(),
+        refText: z.string().trim().min(1).max(1200).optional(),
+        description: z.string().max(400).optional(),
+        defaultSpeed: z.number().min(0.5).max(1.6).optional(),
+        defaultNfeStep: z.number().int().min(8).max(64).optional(),
+        defaultCfgStrength: z.number().min(0.5).max(4).optional()
+      })
+      .safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? 'Invalid voice update payload.' });
+    }
+    try {
+      const conn = resolveF5Connection();
+      const voice = await updateF5TtsVoice(conn.baseUrl, conn.apiKey, id, parsed.data);
+      return { voice };
+    } catch (err) {
+      return reply.code(400).send({
+        error: err instanceof Error ? err.message : 'Failed to update F5-TTS voice profile.'
+      });
+    }
+  });
+
+  app.delete('/api/tts/f5/voices/:id', { preHandler: requireAuth }, async (request, reply) => {
+    const id = String((request.params as { id?: string }).id || '').trim();
+    if (!id || !/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
+      return reply.code(400).send({ error: 'Invalid voice profile ID.' });
+    }
+    try {
+      const conn = resolveF5Connection();
+      await deleteF5TtsVoice(conn.baseUrl, conn.apiKey, id);
+      return { ok: true, deletedId: id };
+    } catch (err) {
+      return reply.code(400).send({
+        error: err instanceof Error ? err.message : 'Failed to delete F5-TTS voice profile.'
+      });
+    }
+  });
+
+  app.get('/api/tts/f5/voices/:id/sample', { preHandler: requireAuth }, async (request, reply) => {
+    const id = String((request.params as { id?: string }).id || '').trim();
+    if (!id || !/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
+      return reply.code(400).send({ error: 'Invalid voice profile ID.' });
+    }
+    try {
+      const conn = resolveF5Connection();
+      const sample = await fetchF5TtsVoiceSample(conn.baseUrl, conn.apiKey, id);
+      reply.header('Content-Type', sample.contentType);
+      reply.header('Cache-Control', 'no-store');
+      return reply.send(sample.audioBuffer);
+    } catch (err) {
+      return reply.code(404).send({
+        error: err instanceof Error ? err.message : 'Voice sample not found.'
+      });
+    }
+  });
+
+  app.post(
+    '/api/tts/f5/preview',
+    { preHandler: [requireAuth, enforceTestRateLimit] },
+    async (request, reply) => {
+      const parsed = z
+        .object({
+          voice: z.string().trim().min(1).max(100),
+          text: z.string().trim().min(1).max(1500),
+          language: z.enum(['auto', 'id', 'en']).optional(),
+          speed: z.number().min(0.5).max(1.6).optional(),
+          nfeStep: z.number().int().min(8).max(64).optional(),
+          cfgStrength: z.number().min(0.5).max(4).optional(),
+          removeSilence: z.boolean().optional()
+        })
+        .safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? 'Invalid preview payload.' });
+      }
+      try {
+        const conn = resolveF5Connection();
+        const provider = new F5TtsProvider();
+        const result = await provider.synthesize(parsed.data.text, {
+          ...conn.ttsCfg,
+          provider: 'f5_tts',
+          baseUrl: conn.baseUrl,
+          apiKey: conn.apiKey,
+          voice: parsed.data.voice,
+          languageType: parsed.data.language ?? 'auto',
+          f5TtsSpeed: parsed.data.speed ?? conn.ttsCfg.f5TtsSpeed ?? 1,
+          f5TtsNfeStep: parsed.data.nfeStep ?? conn.ttsCfg.f5TtsNfeStep ?? 28,
+          f5TtsCfgStrength: parsed.data.cfgStrength ?? conn.ttsCfg.f5TtsCfgStrength ?? 2,
+          f5TtsRemoveSilence: parsed.data.removeSilence ?? conn.ttsCfg.f5TtsRemoveSilence ?? false
+        });
+        return {
+          audioBase64: result.audioBuffer.toString('base64'),
+          contentType: result.contentType,
+          latencyMs: result.latencyMs,
+          rtf: result.rtf ?? null,
+          modelUsed: result.modelUsed ?? null,
+          voiceSlug: result.voiceSlug ?? parsed.data.voice
+        };
+      } catch (err) {
+        return reply.code(400).send({
+          error: err instanceof Error ? err.message : 'F5-TTS preview synthesis failed.'
+        });
+      }
+    }
+  );
 
   // Runtime control actions
   app.post('/api/zello/reconnect', { preHandler: requireAuth }, async () => {
@@ -1903,17 +2182,6 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   });
 
   // Test Bench routes (rate-limited to protect paid STT/TTS/WhatsApp APIs)
-  const enforceTestRateLimit = async (request: { ip?: string }, reply: { header: (k: string, v: string) => unknown; code: (n: number) => { send: (b: unknown) => unknown } }) => {
-    const rate = testEndpointLimiter.consume(request.ip || 'unknown');
-    if (!rate.allowed) {
-      reply.header('Retry-After', String(rate.retryAfterSec));
-      return reply.code(429).send({
-        error: `Too many test requests. Try again in ${rate.retryAfterSec} seconds.`,
-        retryAfterSec: rate.retryAfterSec
-      });
-    }
-  };
-
   app.post('/api/test/stt', { preHandler: [requireAuth, enforceTestRateLimit] }, async (request, reply) => {
     try {
       const part = await request.file();

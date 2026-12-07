@@ -5,6 +5,8 @@ import type {
   AgentMemoryEntry,
   BridgeSnapshot,
   CodeGraphSnapshot,
+  F5TtsHealthSnapshot,
+  F5TtsVoiceProfile,
   FileManagerListResponse,
   GeminiSkillListResponse,
   GeminiSkillSaveInput,
@@ -306,6 +308,83 @@ export const api = {
   saveTts: (payload: Record<string, unknown>) =>
     requestJson<MaskedAppConfig>('/api/config/tts', {
       method: 'PUT',
+      body: JSON.stringify(payload)
+    }),
+  getF5TtsHealth: () =>
+    requestJson<{ reachable: boolean; baseUrl: string; health: F5TtsHealthSnapshot }>(
+      '/api/tts/f5/health'
+    ),
+  listF5TtsVoices: () =>
+    requestJson<{ baseUrl: string; items: F5TtsVoiceProfile[] }>('/api/tts/f5/voices'),
+  createF5TtsVoice: (input: {
+    file: File;
+    name: string;
+    refText: string;
+    language: 'id' | 'en';
+    description?: string;
+    defaultSpeed?: number;
+    defaultNfeStep?: number;
+    defaultCfgStrength?: number;
+    autoTranscribe?: boolean;
+  }) => {
+    const form = new FormData();
+    form.append('name', input.name);
+    form.append('refText', input.refText);
+    form.append('language', input.language);
+    if (input.description !== undefined) form.append('description', input.description);
+    if (input.defaultSpeed !== undefined) form.append('defaultSpeed', String(input.defaultSpeed));
+    if (input.defaultNfeStep !== undefined) form.append('defaultNfeStep', String(input.defaultNfeStep));
+    if (input.defaultCfgStrength !== undefined) {
+      form.append('defaultCfgStrength', String(input.defaultCfgStrength));
+    }
+    if (input.autoTranscribe) form.append('autoTranscribe', 'true');
+    form.append('file', input.file, input.file.name);
+    return requestJson<{ voice: F5TtsVoiceProfile }>('/api/tts/f5/voices', {
+      method: 'POST',
+      body: form
+    });
+  },
+  updateF5TtsVoice: (
+    id: string,
+    patch: Partial<{
+      name: string;
+      language: 'id' | 'en';
+      refText: string;
+      description: string;
+      defaultSpeed: number;
+      defaultNfeStep: number;
+      defaultCfgStrength: number;
+    }>
+  ) =>
+    requestJson<{ voice: F5TtsVoiceProfile }>(`/api/tts/f5/voices/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch)
+    }),
+  deleteF5TtsVoice: (id: string) =>
+    requestJson<{ ok: boolean; deletedId: string }>(
+      `/api/tts/f5/voices/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
+  f5TtsVoiceSampleUrl: (id: string, version = 0) =>
+    `/api/tts/f5/voices/${encodeURIComponent(id)}/sample${version ? `?v=${version}` : ''}`,
+  previewF5TtsVoice: (payload: {
+    voice: string;
+    text: string;
+    language?: 'auto' | 'id' | 'en';
+    speed?: number;
+    nfeStep?: number;
+    cfgStrength?: number;
+    removeSilence?: boolean;
+  }) =>
+    requestJson<{
+      audioBase64: string;
+      contentType: string;
+      latencyMs: number;
+      rtf: number | null;
+      modelUsed: string | null;
+      voiceSlug: string;
+    }>('/api/tts/f5/preview', {
+      method: 'POST',
       body: JSON.stringify(payload)
     }),
   reconnectZello: () =>
