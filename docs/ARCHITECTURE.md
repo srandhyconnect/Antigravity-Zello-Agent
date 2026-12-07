@@ -53,6 +53,7 @@
 ```text
 Antigravity-Zello-Agent/
 ├── .agents/skills/graphify/SKILL.md   # Built-in Graphify codebase mapping skill
+├── docs/                              # Project documentation (PRD, Architecture, Design System, ADR, logo assets)
 ├── scripts/
 │   ├── agy-bridge.ts                  # Sandbox/host bridge (chat NDJSON, subagents, skills, MCP, PTY terminal, graph)
 │   ├── agy-subagent.ts                # Background subagent worker launcher

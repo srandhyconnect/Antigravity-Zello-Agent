@@ -6,6 +6,10 @@ dist/
 .vite/
 coverage/
 
+# Tests (kept locally, excluded from Git)
+test/
+tests/
+
 # Persistent runtime data (SQLite DB, WhatsApp Baileys auth, WASA secrets)
 data/
 graphify-out/

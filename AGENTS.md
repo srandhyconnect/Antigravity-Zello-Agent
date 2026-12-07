@@ -14,10 +14,10 @@ Operating instructions for AI coding agents working on **Antigravity-Zello-Agent
 
 Read these repository documents before planning or modifying code:
 1. `README.md` for quick start, deployment topology, and environment variables.
-2. `PRD.md` for scope, user flows, and acceptance criteria.
-3. `ARCHITECTURE.md` for module boundaries, data flows, sandbox bridge, and SQLite layout.
-4. `DESIGN-SYSTEM.md` for visual tokens, contrast rules, layout structure, and mandatory UI states.
-5. `ADR.md` for why key technical choices were made. Document a superseding ADR rather than reversing an existing ADR silently.
+2. `docs/PRD.md` for scope, user flows, and acceptance criteria.
+3. `docs/ARCHITECTURE.md` for module boundaries, data flows, sandbox bridge, and SQLite layout.
+4. `docs/DESIGN-SYSTEM.md` for visual tokens, contrast rules, layout structure, and mandatory UI states.
+5. `docs/ADR.md` for why key technical choices were made. Document a superseding ADR rather than reversing an existing ADR silently.
 
 ## Non-Negotiable Engineering Rules
 
@@ -44,7 +44,7 @@ Read these repository documents before planning or modifying code:
 - Clean up temporary audio buffers/files so disk usage stays flat.
 
 ### 5. UI, Theme & Copy Discipline
-- Follow `DESIGN-SYSTEM.md` for all frontend changes.
+- Follow `docs/DESIGN-SYSTEM.md` for all frontend changes.
 - Keep dashboard branding 100% **Antigravity-Zello-Agent** (no legacy project names in UI copy or titles).
 - Every interactive control must have real working behavior; never ship dead buttons or fabricated telemetry.
 - Every dynamic view must handle loading, empty, and error states explicitly.
